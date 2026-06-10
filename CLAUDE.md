@@ -28,18 +28,41 @@ collector/   → api.py, models.py (+ LOTERIAS_LIMITES), storage.py (+ limpar_lo
 analysis/    → base.py, frequency.py, gaps.py, distribution.py,
                correlation.py, generator.py, heatmap.py,
                repeticoes.py, sazonal.py, backtest.py, extrapolacao.py,
-               conferidor.py
+               conferidor.py, chisquare.py, valor_esperado.py
 scripts/     → atualizar.sh (cron de atualização automática)
-dashboard.py → 10 abas Streamlit
+dashboard.py → 11 abas Streamlit
 main.py      → CLI (coletar, coletar-todas, status)
 ```
 
 ## Estado atual
 
 - Mega-Sena: 3016 concursos coletados (completo até Jun/2026)
-- Dashboard funcional com 10 abas (inclui Conferidor e Gerenciar)
+- Dashboard funcional com 11 abas (inclui Conferidor, Concurso e Gerenciar)
 - `analysis/base.py` usa `lru_cache` — o gerenciador limpa o cache após coleta
+- Gerador aplica 5 filtros estatísticos: soma, paridade, consecutivos, quadrantes, finais
 - Gerador suporta escolha de dezenas por jogo (slider min→max por loteria)
+
+## Filtros do gerador (analysis/generator.py)
+
+Todos os jogos passam por `_valido()` antes de serem retornados (até 1.000 tentativas):
+
+| Filtro | Função | Regra |
+| --- | --- | --- |
+| Soma | `_soma_ok` | `abs(soma - média) ≤ desvio × 1.2` |
+| Paridade | `_paridade_ok` | Par/ímpar entre as 3 combinações mais comuns |
+| Consecutivos | `_consecutivos_ok` | Sem sequência de 3+ números seguidos |
+| Quadrantes | `_quadrantes_ok` | Cobertura de ≥ 3 dos 4 quadrantes do volante |
+| Finais | `_finais_ok` | Máx 2 dezenas com o mesmo dígito final |
+
+## Quadrantes do volante (grade 10×6)
+
+```text
+(n-1) % 10 + 1 = coluna (1–10)     (n-1) // 10 + 1 = linha (1–6)
+Q1: col ≤ 5 e linha ≤ 3  →  01-05, 11-15, 21-25
+Q2: col > 5 e linha ≤ 3  →  06-10, 16-20, 26-30
+Q3: col ≤ 5 e linha > 3  →  31-35, 41-45, 51-55
+Q4: col > 5 e linha > 3  →  36-40, 46-50, 56-60
+```
 
 ## Documentação
 

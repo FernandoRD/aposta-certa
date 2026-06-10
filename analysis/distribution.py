@@ -88,3 +88,35 @@ def distribuicao_consecutivos(loteria: str) -> dict[int, int]:
     """Frequência do número de consecutivos por sorteio."""
     sorteios = carregar_sorteios(loteria)
     return dict(Counter(numeros_consecutivos(s["dezenas"]) for s in sorteios).most_common())
+
+
+def quadrante(n: int) -> int:
+    """Retorna o quadrante (1-4) de uma dezena no volante 10×6 da Mega-Sena.
+
+    Grade: colunas 1-10, linhas 1-6 (linha 1 = dezenas 01-10, etc.)
+    Q1=topo-esq, Q2=topo-dir, Q3=base-esq, Q4=base-dir — 15 números cada.
+    """
+    col = (n - 1) % 10 + 1
+    row = (n - 1) // 10 + 1
+    if col <= 5:
+        return 1 if row <= 3 else 3
+    else:
+        return 2 if row <= 3 else 4
+
+
+def distribuicao_quadrantes(loteria: str) -> dict[int, int]:
+    """Frequência de quantos quadrantes distintos são cobertos por sorteio."""
+    sorteios = carregar_sorteios(loteria)
+    return dict(
+        Counter(len({quadrante(n) for n in s["dezenas"]}) for s in sorteios).most_common()
+    )
+
+
+def distribuicao_finais(loteria: str) -> dict[int, int]:
+    """Frequência do máximo de repetições de um mesmo dígito final por sorteio."""
+    sorteios = carregar_sorteios(loteria)
+
+    def _max_rep(dezenas: list[int]) -> int:
+        return max(Counter(n % 10 for n in dezenas).values())
+
+    return dict(Counter(_max_rep(s["dezenas"]) for s in sorteios).most_common())

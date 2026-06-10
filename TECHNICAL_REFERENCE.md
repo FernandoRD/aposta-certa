@@ -3,8 +3,8 @@
 ## Visão Geral
 
 Sistema de coleta histórica e análise estatística de loterias da Caixa Econômica Federal.
-Oferece coleta automatizada via API pública, armazenamento em SQLite, módulos de análise
-em Python e dashboard interativo em Streamlit.
+Oferece coleta automatizada via API pública, armazenamento em SQLite, 15 módulos de análise
+em Python e dashboard interativo em Streamlit com 11 abas.
 
 > **Nota sobre previsibilidade:** Loterias são eventos independentes — cada sorteio não tem
 > memória dos anteriores. As análises identificam padrões estatísticos históricos, não
@@ -14,30 +14,32 @@ em Python e dashboard interativo em Streamlit.
 
 ## Estrutura do Projeto
 
-```
+```text
 aposta_certa/
 ├── collector/
 │   ├── api.py          # Cliente HTTP da API da Caixa
-│   ├── models.py       # Dataclass Sorteio + LOTERIAS_LIMITES + parser JSON
+│   ├── models.py       # Dataclass Sorteio + LOTERIAS_LIMITES + LOTERIAS + parse_sorteio()
 │   └── storage.py      # Leitura/escrita SQLite + limpar_loteria()
 ├── analysis/
 │   ├── base.py         # Carregamento de dados (com cache LRU)
 │   ├── frequency.py    # Frequência histórica de dezenas
 │   ├── gaps.py         # Análise de atraso por número
-│   ├── distribution.py # Paridade, soma, décadas, consecutivos
+│   ├── distribution.py # Paridade, soma, décadas, consecutivos, quadrantes, finais
 │   ├── correlation.py  # Co-ocorrência, lift de pares e trios
-│   ├── generator.py    # Gerador de jogos por estratégia
+│   ├── generator.py    # Gerador com 5 filtros estatísticos
 │   ├── heatmap.py      # Matriz de co-ocorrência
 │   ├── repeticoes.py   # Repetições entre sorteios consecutivos
 │   ├── sazonal.py      # Padrões por mês e dia da semana
 │   ├── backtest.py     # Simulação histórica de estratégias
 │   ├── extrapolacao.py # Extrapolação por posição (6 métodos)
-│   └── conferidor.py   # Conferência de jogos contra histórico
+│   ├── conferidor.py   # Conferência de jogos contra histórico
+│   ├── chisquare.py    # Qui-quadrado de uniformidade e z-score
+│   └── valor_esperado.py # Probabilidades exatas e valor esperado por jackpot
 ├── scripts/
 │   └── atualizar.sh    # Script para cron (atualização automática)
 ├── data/
 │   └── loterias.db     # Banco SQLite
-├── dashboard.py        # Interface Streamlit (10 abas)
+├── dashboard.py        # Interface Streamlit (11 abas)
 ├── main.py             # CLI de coleta
 └── requirements.txt
 ```
@@ -67,7 +69,7 @@ pip install -r requirements.txt
 
 **API pública da Caixa Econômica Federal**
 
-```
+```text
 Base URL: https://servicebus2.caixa.gov.br/portaldeloterias/api
 ```
 
@@ -76,7 +78,7 @@ Base URL: https://servicebus2.caixa.gov.br/portaldeloterias/api
 | `GET /{loteria}/` | Último concurso disponível |
 | `GET /{loteria}/{numero}` | Concurso específico |
 
-Retorna 404 para concursos inexistentes. A API não tem autenticação mas requer
+Retorna 404 para concursos inexistentes. A API não tem autenticação mas exige
 `Origin: https://loterias.caixa.gov.br` no header para evitar bloqueio.
 
 ### Loterias suportadas
@@ -92,7 +94,8 @@ Retorna 404 para concursos inexistentes. A API não tem autenticação mas reque
 | `diadesorte` | Dia de Sorte | 7 | 15 | 1223 |
 | `supersete` | Super Sete | 7 | 7 | 857 |
 
-Os limites oficiais ficam em `collector/models.py` como `LOTERIAS_LIMITES: dict[str, tuple[int, int]]`.
+Os limites por loteria ficam em `collector/models.py` como `LOTERIAS_LIMITES: dict[str, tuple[int, int]]`.
+O mapeamento chave → nome amigável fica em `LOTERIAS: dict[str, str]`.
 
 ---
 
@@ -157,13 +160,13 @@ python main.py status megasena
 
 ### Atualização automática (cron)
 
-O script `scripts/atualizar.sh` usa `--apenas-existentes` para atualizar só loterias
-com dados na base, evitando downloads completos inesperados. Para agendar:
+O script `scripts/atualizar.sh` usa `--apenas-existentes` — atualiza só loterias com dados
+na base, evitando downloads completos inesperados.
 
 ```bash
 crontab -e
 # Exemplo: todo dia às 21h30
-30 21 * * * /path/to/aposta_certa/scripts/atualizar.sh >> /path/to/aposta_certa/logs/cron.log 2>&1
+30 21 * * * /path/to/aposta_certa/scripts/atualizar.sh >> /path/to/logs/cron.log 2>&1
 ```
 
 ---
@@ -172,14 +175,18 @@ crontab -e
 
 ### `analysis/base.py`
 
-Ponto de entrada para todos os módulos. Usa `lru_cache` para evitar múltiplas
-leituras ao banco na mesma sessão.
+Ponto de entrada para todos os módulos. Usa `lru_cache` para evitar múltiplas leituras ao
+banco na mesma sessão.
 
 ```python
-from analysis.base import carregar_sorteios
+from analysis.base import carregar_sorteios, todos_numeros
 
 sorteios = carregar_sorteios("megasena")
-# Retorna list[dict] com campos: concurso, data, dezenas, acumulado, ...
+# list[dict] com campos: concurso, data, dezenas (list[int]), acumulado,
+#   valor_acumulado, valor_premio_principal, ganhadores_principal
+
+numeros = todos_numeros(sorteios)
+# list[int] — todas as dezenas de todos os sorteios concatenadas
 ```
 
 ---
@@ -194,15 +201,15 @@ ranking = ranking_dezenas("megasena")
 ranking = ranking_dezenas("megasena", ultimos_n=500)  # janela recente
 
 # Top N mais/menos sorteados
-quentes = dezenas_quentes("megasena", top_n=10)
-frias   = dezenas_frias("megasena", top_n=10)
+quentes = dezenas_quentes("megasena", top_n=10)   # list[int]
+frias   = dezenas_frias("megasena", top_n=10)     # list[int]
 
 # Frequência por períodos de 100 concursos
 periodos = frequencia_por_periodo("megasena", janela=100)
-# Retorna dict{label: dict{numero: contagem}}
+# dict{label: dict{numero: contagem}}
 ```
 
-**Resultado da Mega-Sena (3016 concursos):**
+**Resultado Mega-Sena (3016 concursos):**
 - Mais sorteado: **10** (353 vezes, 11.7%)
 - Menos sorteado: **26** (248 vezes, 8.22%)
 
@@ -215,19 +222,19 @@ from analysis.gaps import gaps_atuais, estatisticas_gap, numeros_atrasados, hist
 
 # Gap atual de cada número (ordenado do maior para o menor)
 gaps = gaps_atuais("megasena")
-# Retorna list[dict{numero, gap, ultimo_concurso}]
+# list[dict{numero, gap, ultimo_concurso}]
 
 # Estatísticas de gap de um número específico
 stats = estatisticas_gap("megasena", numero=10)
-# Retorna dict{gap_medio, gap_min, gap_max, desvio_padrao, total_aparicoes}
+# dict{gap_medio, gap_min, gap_max, desvio_padrao, total_aparicoes}
 
 # Números atrasados além do esperado
 atrasados = numeros_atrasados("megasena", fator=1.5)
-# fator=1.5 → gap atual > 1.5x o gap médio histórico
+# fator=1.5 → gap atual > 1.5× o gap médio histórico
 
 # Histórico de intervalos de um número
 intervalos = historico_gaps("megasena", numero=10)
-# Retorna list[int] com os gaps entre aparições consecutivas
+# list[int] com os gaps entre aparições consecutivas
 ```
 
 ---
@@ -236,26 +243,54 @@ intervalos = historico_gaps("megasena", numero=10)
 
 ```python
 from analysis.distribution import (
-    distribuicao_paridade, estatisticas_soma,
-    distribuicao_faixas, distribuicao_consecutivos
+    paridade, distribuicao_paridade,
+    soma_dezenas, estatisticas_soma,
+    faixas_dezenas, distribuicao_faixas,
+    numeros_consecutivos, distribuicao_consecutivos,
+    quadrante, distribuicao_quadrantes,
+    distribuicao_finais,
 )
 
-# Frequência de combinações (pares, impares)
-# Exemplo Mega-Sena: {(3,3): 927, (4,2): 735, (2,4): 724, ...}
-par_dist = distribuicao_paridade("megasena")
+# Par/ímpar de um sorteio
+par, impar = paridade([5, 10, 23, 37, 42, 53])   # (3, 3)
 
-# Estatísticas da soma das dezenas por sorteio
+# Frequência histórica de combinações (pares, ímpares)
+# Mega-Sena: {(3,3): 927, (4,2): 735, (2,4): 724, ...}
+dist_par = distribuicao_paridade("megasena")
+
+# Estatísticas da soma das dezenas
 stats = estatisticas_soma("megasena")
 # {media: 183.18, minimo: 66, maximo: 331, desvio_padrao: 39.97,
 #  percentil_25: 155, percentil_75: 211}
 
-# Distribuição por décadas (faixas customizáveis)
+# Distribuição por décadas
 faixas = distribuicao_faixas("megasena")
 faixas = distribuicao_faixas("megasena", faixas=[(1,20),(21,40),(41,60)])
 
 # Frequência de pares consecutivos por sorteio
+# Mega-Sena: {0: 1679, 1: 1061, 2: 248, 3: 27, 4: 1}
 consec = distribuicao_consecutivos("megasena")
-# {0: 1679, 1: 1061, 2: 248, 3: 27, 4: 1}
+
+# Quadrante de uma dezena no volante 10×6
+q = quadrante(35)   # → 3  (colunas 1-5, linhas 4-6)
+
+# Frequência de quantos quadrantes distintos por sorteio
+dist_q = distribuicao_quadrantes("megasena")
+# {4: 1423, 3: 1289, 2: 274, ...}
+
+# Frequência do máximo de repetições de dígito final por sorteio
+dist_f = distribuicao_finais("megasena")
+# {2: 1842, 1: 734, 3: 358, ...}
+```
+
+**Quadrantes do volante (grade 10×6, 15 números cada):**
+
+```text
+col = (n-1) % 10 + 1      linha = (n-1) // 10 + 1
+Q1: col ≤ 5, linha ≤ 3  →  01-05, 11-15, 21-25
+Q2: col > 5, linha ≤ 3  →  06-10, 16-20, 26-30
+Q3: col ≤ 5, linha > 3  →  31-35, 41-45, 51-55
+Q4: col > 5, linha > 3  →  36-40, 46-50, 56-60
 ```
 
 ---
@@ -267,27 +302,19 @@ from analysis.correlation import pares_correlacionados, trios_frequentes
 
 # Pares ordenados por lift (co-ocorrência observada / esperada)
 pares = pares_correlacionados("megasena", min_sorteios=200)
-# Retorna list[dict{par, observado, esperado, lift, pct_sorteios}]
+# list[dict{par, observado, esperado, lift, pct_sorteios}]
 # Lift > 1 → saem juntos mais que o acaso
-# Lift < 1 → saem juntos menos que o acaso
 
-# Trios mais frequentes (frequência absoluta)
+# Trios mais frequentes
 trios = trios_frequentes("megasena", top_n=20)
-# Retorna list[dict{trio, contagem, pct_sorteios}]
+# list[dict{trio, contagem, pct_sorteios}]
 ```
 
 **Fórmula do lift:**
-```
-lift(A,B) = P(A∩B) / (P(A) × P(B))
-         = freq_observada / freq_esperada
-```
 
-**Top pares da Mega-Sena:**
-| Par | Observado | Esperado | Lift |
-| --- | --- | --- | --- |
-| (26, 54) | 35 | 25.57 | 1.369 |
-| (1, 48) | 37 | 27.38 | 1.351 |
-| (18, 31) | 36 | 26.83 | 1.342 |
+```text
+lift(A,B) = P(A∩B) / (P(A) × P(B)) = freq_observada / freq_esperada
+```
 
 ---
 
@@ -296,15 +323,11 @@ lift(A,B) = P(A∩B) / (P(A) × P(B))
 ```python
 from analysis.generator import gerar_jogo, gerar_multiplos_jogos
 
-# Gerar um jogo (tamanho respeita LOTERIAS_LIMITES)
-jogo = gerar_jogo("megasena", tamanho=6, estrategia="balanceado")
-jogo = gerar_jogo("megasena", tamanho=15, estrategia="balanceado")  # aposta maior
-
-# Gerar múltiplos jogos únicos
+jogo  = gerar_jogo("megasena", tamanho=6, estrategia="balanceado")
 jogos = gerar_multiplos_jogos("megasena", quantidade=5, tamanho=6, estrategia="balanceado")
 ```
 
-**Estratégias disponíveis:**
+**Estratégias:**
 
 | Estratégia | Composição |
 | --- | --- |
@@ -313,24 +336,33 @@ jogos = gerar_multiplos_jogos("megasena", quantidade=5, tamanho=6, estrategia="b
 | `atrasado` | Pool dos 20 números com maior gap atual |
 | `aleatorio` | Seleção aleatória pura (baseline de comparação) |
 
+**Filtros aplicados (`_valido()` — até 1.000 tentativas por jogo):**
+
+| Função | Regra |
+| --- | --- |
+| `_soma_ok` | `abs(soma - média) ≤ desvio × 1.2` |
+| `_paridade_ok` | Par/ímpar entre as 3 combinações mais comuns histórica |
+| `_consecutivos_ok` | Sem sequência de 3+ números consecutivos |
+| `_quadrantes_ok` | Cobertura de ≥ 3 dos 4 quadrantes do volante |
+| `_finais_ok` | Máx 2 dezenas com o mesmo dígito final |
+
 O parâmetro `tamanho` aceita qualquer valor entre `LOTERIAS_LIMITES[loteria][0]` e
-`LOTERIAS_LIMITES[loteria][1]`. O dashboard exibe um slider com esses limites.
+`LOTERIAS_LIMITES[loteria][1]`.
 
 ---
 
 ### `analysis/heatmap.py`
 
 ```python
-from analysis.heatmap import matriz_como_grade, matriz_coocorrencia
+from analysis.heatmap import matriz_coocorrencia, matriz_como_grade
 
 # Dicionário esparso de co-ocorrências
 matriz = matriz_coocorrencia("megasena")
-# Retorna dict{(a, b): contagem} com a < b
+# dict{(a, b): contagem} com a < b
 
 # Grade densa para visualização (Plotly Heatmap)
 nums, grade = matriz_como_grade("megasena")
-# nums: list[int] de todos os números
-# grade: list[list[int]] onde grade[i][j] = co-ocorrências entre nums[i] e nums[j]
+# nums: list[int], grade: list[list[int]]
 ```
 
 ---
@@ -340,20 +372,18 @@ nums, grade = matriz_como_grade("megasena")
 ```python
 from analysis.repeticoes import (
     distribuicao_repeticoes, media_repeticoes,
-    numeros_com_mais_repeticoes, serie_temporal_repeticoes
+    numeros_com_mais_repeticoes, serie_temporal_repeticoes,
 )
 
-# Distribuição de repetições entre sorteios consecutivos
 # Mega-Sena: {0: 1567, 1: 1174, 2: 248, 3: 24, 4: 1, 5: 1}
 dist = distribuicao_repeticoes("megasena")
 
-# Média: ~0.58 repetições por concurso na Mega-Sena
+# ~0.58 repetições por concurso na Mega-Sena
 media = media_repeticoes("megasena")
 
-# Números que mais aparecem como repetidos
 mais_rep = numeros_com_mais_repeticoes("megasena", top_n=10)
 
-# Média móvel ao longo do tempo (janela configurável)
+# Média móvel ao longo do tempo
 serie = serie_temporal_repeticoes("megasena", janela=50)
 ```
 
@@ -364,19 +394,18 @@ serie = serie_temporal_repeticoes("megasena", janela=50)
 ```python
 from analysis.sazonal import (
     frequencia_por_mes, frequencia_por_dia_semana,
-    sorteios_por_mes, numeros_mais_sazonais
+    sorteios_por_mes, numeros_mais_sazonais,
 )
 
 # Taxa de aparição por mês normalizada pelo volume de sorteios
 por_mes = frequencia_por_mes("megasena")
-# Retorna dict{mes_label: dict{numero: taxa}}
+# dict{mes_label: dict{numero: taxa}}
 
-# Taxa por dia da semana
 por_dia = frequencia_por_dia_semana("megasena")
 
-# Números com maior variação sazonal (desvio padrão das taxas mensais)
+# Números com maior variação sazonal
 sazonais = numeros_mais_sazonais("megasena", top_n=10)
-# Retorna list[dict{numero, desvio_sazonal, media_taxa, mes_pico}]
+# list[dict{numero, desvio_sazonal, media_taxa, mes_pico}]
 ```
 
 ---
@@ -388,89 +417,51 @@ from analysis.backtest import backtest
 
 resultado = backtest(
     loteria="megasena",
-    estrategia="balanceado",    # balanceado | quente | atrasado | aleatorio
-    janela_historico=200,        # sorteios anteriores usados para gerar cada jogo
-    ultimos_n_concursos=100,     # quantos concursos testar
+    estrategia="balanceado",
+    janela_historico=200,       # sorteios anteriores usados para gerar cada jogo
+    ultimos_n_concursos=100,    # quantos concursos testar
     seed=42,
 )
 
-# Resultado
 resultado["estrategia_stats"]["media"]   # média de acertos da estratégia
-resultado["aleatorio_stats"]["media"]    # média de acertos do baseline aleatório
+resultado["aleatorio_stats"]["media"]    # baseline aleatório
 resultado["vantagem"]                    # diferença (estratégia - aleatório)
 resultado["detalhes"]                    # list por concurso: jogo, real, acertos
 ```
 
 **Resultado típico (Mega-Sena, 100 concursos, balanceado):**
-- Estratégia: **0.59 acertos/jogo**
-- Aleatório: **0.55 acertos/jogo**
-- Vantagem: **+0.04** (marginal — confirma que a previsibilidade é próxima do acaso)
+- Estratégia: **0.59 acertos/jogo** | Aleatório: **0.55 acertos/jogo** | Vantagem: **+0.04**
 
 ---
 
 ### `analysis/extrapolacao.py`
 
-Trata a série histórica de cada posição (1ª menor, 2ª menor, ...) como sequência
-temporal e aplica 6 métodos de regressão/extrapolação.
+Trata a série histórica de cada posição (1ª menor, 2ª menor, ...) como sequência temporal
+e aplica 6 métodos de regressão/extrapolação.
 
 ```python
 from analysis.extrapolacao import extrapolar_proximos, validar_extrapolacao
 
-# Extrapola o próximo valor por posição
 resultado = extrapolar_proximos("megasena", ultimos_n=500)
-# Retorna list[dict] por posição:
+# list[dict] por posição:
 # {posicao, metodos: {nome: valor}, mediana, sugestao, media_historica, desvio_historico}
 
-# Valida o MAE histórico de cada método
 mae = validar_extrapolacao("megasena", ultimos_n_treino=400, ultimos_n_teste=50)
 ```
 
 **Métodos implementados:**
 
-| Método | Função | MAE (Mega-Sena) |
-| --- | --- | --- |
-| Regressão Linear | `y = ax + b` ajustado por OLS | **6.79** |
-| Regressão Polinomial | Grau 3, ajustado por OLS | 6.86 |
-| Média Móvel (10) | Média dos últimos 10 valores | 7.07 |
-| Suavização Exponencial | α = 0.3 | 7.38 |
-| Autorregressão AR(5) | OLS nos últimos 5 lags | 7.44 |
-| FFT (5 harmônicos) | Reconstrução por harmônicos dominantes | 31.75 |
-
-A **sugestão final** é a mediana entre todos os métodos (exclui outliers do FFT).
-O FFT apresenta MAE alto porque oscilações harmônicas amplificam com dados aleatórios.
-
-**Sugestão atual por posição (últimos 500 sorteios):**
-
-| Posição | 1ª | 2ª | 3ª | 4ª | 5ª | 6ª |
-| --- | --- | --- | --- | --- | --- | --- |
-| Sugestão | 10 | 18 | 26 | 35 | 45 | 54 |
-| Média histórica | 8.3 | 17.6 | 26.3 | 35.1 | 43.7 | 52.4 |
-
----
-
-## Dashboard
-
-Iniciando:
-```bash
-source .venv/bin/activate
-streamlit run dashboard.py
-# Acesse: http://localhost:8501
-```
-
-### Abas disponíveis
-
-| Aba | Conteúdo |
+| Método | MAE (Mega-Sena) |
 | --- | --- |
-| 📊 Frequência | Ranking de dezenas, evolução por período, tabelas top/bot 10 |
-| ⏳ Atraso (Gaps) | Gap atual por número, atrasados acima da média, estatísticas individuais |
-| 📐 Distribuição | Paridade, histograma de somas, décadas, consecutivos |
-| 🔗 Correlações | Top 30 pares por lift, tabela, trios mais frequentes |
-| 🎲 Gerar Jogos | 4 estratégias, slider de dezenas (min→max por loteria), indicador de soma |
-| 🗺️ Mapa de Pares | Heatmap 60×60, distribuição de repetições, média móvel |
-| 📅 Sazonalidade | Frequência por mês e dia da semana, números mais sazonais |
-| 🔬 Avançado | Backtest configurável + extrapolação com validação por MAE |
-| 🎯 Conferidor | Input de jogo → acertos por concurso histórico, distribuição, tabela filtrável |
-| ⚙️ Gerenciar | Status de todas as loterias, coleta incremental/completa, limpar dados, console ao vivo |
+| Regressão Linear | 6.79 |
+| Regressão Polinomial (grau 3) | 6.86 |
+| Média Móvel (10) | 7.07 |
+| Suavização Exponencial (α=0.3) | 7.38 |
+| Autorregressão AR(5) | 7.44 |
+| FFT (5 harmônicos) | 31.75 |
+
+A **sugestão final** é a mediana entre todos os métodos. O FFT apresenta MAE alto porque
+oscilações harmônicas amplificam com dados aleatórios.
 
 ---
 
@@ -479,17 +470,133 @@ streamlit run dashboard.py
 ```python
 from analysis.conferidor import conferir_jogo, estatisticas_conferencia
 
-# Verificar um jogo contra os últimos 100 concursos
 resultados = conferir_jogo("megasena", [5, 10, 23, 37, 42, 53], ultimos_n=100)
-# Retorna list[dict] ordenada do mais recente para o mais antigo:
+# list[dict] ordenada do mais recente ao mais antigo:
 # {concurso, data, dezenas, acertos: list[int], n_acertos: int}
 
-# Estatísticas agregadas
 stats = estatisticas_conferencia(resultados, tamanho_jogo=6)
 # {total_concursos, media_acertos, melhor_resultado: dict, distribuicao: {n: count}}
 ```
 
 ---
+
+### `analysis/chisquare.py`
+
+Teste formal de uniformidade e z-score por número. Não usa `scipy` — implementa
+a aproximação de Wilson-Hilferty para o p-value.
+
+```python
+from analysis.chisquare import teste_uniformidade, zscore_numeros
+
+# Qui-quadrado de uniformidade
+# H0: todas as dezenas têm a mesma probabilidade (loteria justa)
+resultado = teste_uniformidade("megasena")
+# {chi2, graus_liberdade, p_valor, freq_esperada, n_numeros,
+#  total_sorteios, total_dezenas, uniforme: bool}
+
+resultado = teste_uniformidade("megasena", ultimos_n=500)  # janela recente
+
+# Z-score por número (modelo binomial)
+# |z| > 2 → atípico a 95%; |z| > 3 → atípico a 99.7%
+zscores = zscore_numeros("megasena")
+# list[dict{numero, frequencia, freq_esperada, zscore, nivel}]
+# ordenada por |zscore| decrescente
+```
+
+**Interpretação do p-value:**
+- `p ≥ 0.05` → não rejeita H0 → distribuição compatível com uniformidade
+- `p < 0.05` → rejeita H0 → desvio estatisticamente significativo
+
+---
+
+### `analysis/valor_esperado.py`
+
+Probabilidades exatas via distribuição hipergeométrica e análise de break-even por jackpot.
+
+```python
+from analysis.valor_esperado import (
+    probabilidades_por_tier,
+    jackpot_break_even,
+    estatisticas_premio,
+    historico_premio_principal,
+    curva_ev_jackpot,
+)
+
+# Probabilidade exata de cada faixa de prêmio
+tiers = probabilidades_por_tier("megasena")
+# list[dict{acertos, probabilidade, odds, prob_pct}]
+
+# Jackpot mínimo para E[retorno] >= custo da aposta (estimativa conservadora)
+be = jackpot_break_even("megasena")  # ~ R$ 100 milhões
+
+# Estatísticas históricas do prêmio principal
+stats = estatisticas_premio("megasena")
+# {custo_aposta, probabilidade_principal, odds_principal,
+#  jackpot_break_even, premios_com_ganhador, acumulados_historicos, ev_medio_sena}
+
+# Série histórica de prêmios por concurso
+hist = historico_premio_principal("megasena")
+
+# Curva de valor esperado em função do jackpot (para gráfico)
+curva = curva_ev_jackpot("megasena", n_pontos=50)
+# list[dict{jackpot, ev_sena}]
+```
+
+**Configuração por loteria** (`_CONFIG` em `valor_esperado.py`):
+
+| Chave | pool | sorteadas | custo (R$) | tiers |
+| --- | --- | --- | --- | --- |
+| `megasena` | 60 | 6 | 5,00 | 6, 5, 4 |
+| `lotofacil` | 25 | 15 | 3,00 | 15–11 |
+| `quina` | 80 | 5 | 2,50 | 5, 4, 3, 2 |
+| `lotomania` | 100 | 20 | 3,00 | 20–16, 0 |
+| `duplasena` | 50 | 6 | 3,00 | 6, 5, 4, 3 |
+| `timemania` | 80 | 7 | 5,00 | 7–3 |
+| `diadesorte` | 31 | 7 | 2,50 | 7–4 |
+| `supersete` | 10 | 7 | 2,50 | 7–3 |
+
+---
+
+## Dashboard
+
+```bash
+source .venv/bin/activate
+streamlit run dashboard.py
+# Acesse: http://localhost:8501
+```
+
+### Abas
+
+| Aba | Conteúdo |
+| --- | --- |
+| 📊 Frequência | Ranking de dezenas, evolução por período, tabelas top/bot 10 |
+| ⏳ Atraso (Gaps) | Gap atual por número, atrasados acima da média, estatísticas individuais |
+| 📐 Distribuição | Paridade, histograma de somas, décadas, consecutivos |
+| 🔗 Correlações | Top 30 pares por lift, tabela, trios mais frequentes |
+| 🎲 Gerar Jogos | 4 estratégias, slider de dezenas (min→max por loteria), 5 filtros estatísticos |
+| 🗺️ Mapa de Pares | Heatmap 60×60, distribuição de repetições, média móvel |
+| 📅 Sazonalidade | Frequência por mês e dia da semana, números mais sazonais |
+| 🔬 Avançado | Backtest configurável, extrapolação (6 métodos + MAE), qui-quadrado, valor esperado |
+| 🎯 Conferidor | Input de jogo → acertos por concurso histórico, distribuição, tabela filtrável |
+| 🔍 Concurso | Análise detalhada de um concurso específico (quentes/frias, repetições, soma, paridade) |
+| ⚙️ Gerenciar | Status de todas as loterias, coleta incremental/completa, limpar dados, console ao vivo |
+
+### Sub-abas de 🔬 Avançado
+
+| Sub-aba | Módulo |
+| --- | --- |
+| Backtest | `analysis/backtest.py` |
+| Extrapolação | `analysis/extrapolacao.py` |
+| 📐 Qualidade Estatística | `analysis/chisquare.py` |
+| 💰 Valor Esperado | `analysis/valor_esperado.py` |
+
+### Sub-abas de ⚙️ Gerenciar
+
+| Sub-aba | Função |
+| --- | --- |
+| Atualizar | Coleta incremental com console ao vivo |
+| Refazer Download | Apaga e baixa tudo novamente |
+| Limpar Dados | Remove sorteios do banco (com confirmação) |
 
 ### Controles globais (sidebar)
 
@@ -498,19 +605,21 @@ stats = estatisticas_conferencia(resultados, tamanho_jogo=6)
 
 ---
 
-## Funções de Storage
-
-Além de `salvar_sorteio` / `salvar_sorteios` / `ultimo_concurso_salvo` / `contar_concursos`:
+## Funções de Storage (`collector/storage.py`)
 
 ```python
-from collector.storage import limpar_loteria
+from collector.storage import (
+    salvar_sorteio, salvar_sorteios,
+    ultimo_concurso_salvo, contar_concursos,
+    limpar_loteria,
+)
 
-# Remove todos os sorteios de uma loteria; retorna número de linhas apagadas
+# Remove todos os sorteios de uma loteria; retorna linhas apagadas
 removidos = limpar_loteria("megasena")
 ```
 
-Após `limpar_loteria`, chame `_carregar_sorteios_cached.cache_clear()` para invalidar
-o cache LRU — o dashboard faz isso automaticamente via aba Gerenciar.
+Após `limpar_loteria`, o dashboard invalida o cache LRU automaticamente
+(via `_carregar_sorteios_cached.cache_clear()`).
 
 ---
 
@@ -518,7 +627,7 @@ o cache LRU — o dashboard faz isso automaticamente via aba Gerenciar.
 
 `carregar_sorteios` usa `functools.lru_cache(maxsize=16)` internamente.
 Na primeira chamada por loteria, carrega todos os registros do SQLite.
-Chamadas subsequentes (mesma sessão Python) retornam o resultado em cache.
+Chamadas subsequentes na mesma sessão Python retornam em cache.
 
 | Operação | Tempo (Mega-Sena, 3016 concursos) |
 | --- | --- |
@@ -529,14 +638,11 @@ Chamadas subsequentes (mesma sessão Python) retornam o resultado em cache.
 | `extrapolar_proximos` (500 sorteios) | ~50ms |
 | `matriz_como_grade` | ~200ms |
 
-Para invalidar o cache após nova coleta incremental, reinicie o processo Python
-ou o servidor Streamlit.
-
 ---
 
 ## Fluxo de Dados
 
-```
+```text
 API Caixa (HTTPS)
     │
     ▼
@@ -550,15 +656,18 @@ analysis/base.py          ← carregar_sorteios() + lru_cache
     │
     ├── frequency.py
     ├── gaps.py
-    ├── distribution.py
+    ├── distribution.py   ← paridade, soma, consecutivos, quadrantes, finais
     ├── correlation.py
     ├── heatmap.py
     ├── repeticoes.py
     ├── sazonal.py
     ├── backtest.py
     ├── extrapolacao.py
-    └── generator.py
+    ├── conferidor.py
+    ├── chisquare.py
+    ├── valor_esperado.py
+    └── generator.py      ← 5 filtros estatísticos
             │
             ▼
-        dashboard.py      ← Streamlit + Plotly
+        dashboard.py      ← Streamlit + Plotly (11 abas)
 ```
