@@ -4,7 +4,7 @@ Coleta histórica e análise estatística de loterias da Caixa Econômica Federa
 
 ## Stack
 
-- Python 3.14, venv em `.venv/`
+- Python 3.14, venv em `venv/`
 - SQLite em `data/loterias.db`
 - Streamlit + Plotly (dashboard)
 - NumPy (extrapolação)
@@ -12,7 +12,7 @@ Coleta histórica e análise estatística de loterias da Caixa Econômica Federa
 ## Comandos essenciais
 
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 python main.py status                                    # ver base de dados
 python main.py coletar megasena --incremental            # atualizar uma loteria
 python main.py coletar-todas                             # atualizar todas (incremental)

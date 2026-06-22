@@ -1,0 +1,20 @@
+[Unit]
+Description=Aposta Certa - atualizacao incremental das loterias
+Documentation=https://gitea.durso.tec.br/fernando/aposta_certa
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=fernando
+Group=fernando
+WorkingDirectory=/opt/aposta_certa
+# --apenas-existentes: so atualiza loterias que ja tem dados na base.
+ExecStart=/opt/aposta_certa/venv/bin/python main.py coletar-todas --apenas-existentes
+
+# Endurecimento basico
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/aposta_certa/data

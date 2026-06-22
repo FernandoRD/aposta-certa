@@ -29,7 +29,7 @@ Criar um job que rode `--incremental` diariamente após o horário dos sorteios.
 **Opção A — cron do sistema:**
 ```cron
 # Mega-Sena sorteios: terça, quinta e sábado às 20h
-0 21 * * 2,4,6 cd /path/to/aposta_certa && .venv/bin/python main.py coletar megasena --incremental
+0 21 * * 2,4,6 cd /path/to/aposta_certa && venv/bin/python main.py coletar megasena --incremental
 ```
 
 **Opção B — script Python com `schedule`:**

@@ -1,0 +1,16 @@
+[Unit]
+Description=Aposta Certa - agenda diaria de atualizacao das loterias
+Documentation=https://gitea.durso.tec.br/fernando/aposta_certa
+
+[Timer]
+# Todo dia as 21h30 (apos os sorteios da Caixa).
+OnCalendar=*-*-* 21:30:00
+# Recupera execucoes perdidas (maquina desligada no horario).
+Persistent=true
+# Espalha o disparo em ate 5 min para nao bater no servidor no segundo exato.
+RandomizedDelaySec=300
+# Dispara aposta-certa-update.service (mesmo nome base).
+Unit=aposta-certa-update.service
+
+[Install]
+WantedBy=timers.target

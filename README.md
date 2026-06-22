@@ -26,8 +26,8 @@ Sistema de coleta histórica e análise estatística de loterias da Caixa Econô
 ```bash
 git clone <repo>
 cd aposta_certa
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -38,7 +38,7 @@ pip install -r requirements.txt
 ## Uso rápido
 
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 
 # Ver status das loterias no banco
 python main.py status

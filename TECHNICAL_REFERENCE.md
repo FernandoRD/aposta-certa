@@ -62,8 +62,8 @@ aposta_certa/
 
 Instalação:
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -605,7 +605,7 @@ curva = curva_ev_jackpot("megasena", n_pontos=50)
 ## Dashboard
 
 ```bash
-source .venv/bin/activate
+source venv/bin/activate
 streamlit run dashboard.py
 # Acesse: http://localhost:8501
 ```
