@@ -37,6 +37,11 @@ aposta_certa/
 │   └── valor_esperado.py # Probabilidades exatas e valor esperado por jackpot
 ├── scripts/
 │   └── atualizar.sh    # Script para cron (atualização automática)
+├── deploy/
+│   ├── aposta-certa.service         # Dashboard Streamlit (systemd, porta 80)
+│   ├── aposta-certa-update.service  # Atualização incremental (oneshot)
+│   ├── aposta-certa-update.timer    # Agenda diária (21h30)
+│   └── README.md                    # Instruções de deploy no Debian 13
 ├── data/
 │   └── loterias.db     # Banco SQLite
 ├── assets/
@@ -172,6 +177,20 @@ crontab -e
 # Exemplo: todo dia às 21h30
 30 21 * * * /path/to/aposta_certa/scripts/atualizar.sh >> /path/to/logs/cron.log 2>&1
 ```
+
+### Deploy via systemd (`deploy/`)
+
+Alternativa ao cron para produção (Debian 13). Units assumem o projeto em
+`/opt/aposta_certa` rodando como **root** (bind direto na porta 80):
+
+| Unit | Tipo | Função |
+| --- | --- | --- |
+| `aposta-certa.service` | `simple` | Dashboard Streamlit na porta 80, restart automático, boot |
+| `aposta-certa-update.service` | `oneshot` | `coletar-todas --apenas-existentes` (logs no journald) |
+| `aposta-certa-update.timer` | `timer` | `OnCalendar=*-*-* 21:30:00`, `Persistent=true` |
+
+Para rodar como usuário não-root, adicionam-se `User=`/`Group=` +
+`AmbientCapabilities=CAP_NET_BIND_SERVICE`. Detalhes em `deploy/README.md`.
 
 ---
 

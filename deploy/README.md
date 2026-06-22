@@ -13,8 +13,9 @@ Units para rodar o **Aposta Certa** como serviço no Debian 13:
 - Projeto em `/opt/aposta_certa` com o virtualenv em `/opt/aposta_certa/venv`.
 - Dependências instaladas no venv: `pip install -r requirements.txt`.
 
-Se o projeto/usuário forem outros, ajuste `User`, `Group`, `WorkingDirectory`,
-`ExecStart` e `ReadWritePaths` nas units antes de instalar.
+As units rodam como **root** (sem `User=`/`Group=`), o que permite o bind direto na
+porta 80. Se o caminho do projeto for outro, ajuste `WorkingDirectory`, `ExecStart` e
+`ReadWritePaths`. Para rodar como usuário não-root, veja a seção no fim.
 
 ## Instalação (units de sistema)
 
@@ -48,12 +49,27 @@ journalctl -u aposta-certa-update.service -e
 systemctl list-timers aposta-certa-update.timer
 ```
 
-O dashboard fica em `http://<host>` (porta 80, bind em `0.0.0.0`). O bind na porta
-privilegiada 80 como usuário não-root é permitido pela `AmbientCapabilities=CAP_NET_BIND_SERVICE`
-na unit. Para restringir ao localhost, troque `--server.address 0.0.0.0` por `127.0.0.1`.
+O dashboard fica em `http://<host>` (porta 80, bind em `0.0.0.0`). Como roda como root,
+o bind na porta privilegiada 80 funciona sem capabilities extras. Para restringir ao
+localhost, troque `--server.address 0.0.0.0` por `127.0.0.1`.
 
-## Alternativa: units de usuário (sem sudo)
+## Alternativa: rodar como usuário não-root
 
-Se preferir rodar sem root, copie para `~/.config/systemd/user/`, remova as linhas
-`User=`/`Group=` e use `systemctl --user enable --now ...`. Para que rodem sem login
-ativo: `sudo loginctl enable-linger fernando`.
+Para não rodar como root, adicione ao `[Service]` do `aposta-certa.service` um usuário
+existente e a capability para a porta 80:
+
+```ini
+User=aposta
+Group=aposta
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+```
+
+Crie o usuário e dê posse do projeto:
+
+```bash
+sudo useradd --system --home /opt/aposta_certa --shell /usr/sbin/nologin aposta
+sudo chown -R aposta:aposta /opt/aposta_certa
+```
+
+O serviço de atualização (`aposta-certa-update.service`) só precisa do `User=`/`Group=`.

@@ -126,6 +126,9 @@ crontab -e
 
 O script usa `--apenas-existentes` — só atualiza loterias que já têm dados no banco.
 
+Para rodar como serviço (dashboard + atualização agendada) em produção, há units
+systemd prontas em `deploy/` — veja [deploy/README.md](deploy/README.md).
+
 ---
 
 ## Estrutura
@@ -135,6 +138,7 @@ aposta_certa/
 ├── collector/       → api.py, models.py, storage.py
 ├── analysis/        → 14 módulos de análise estatística
 ├── scripts/         → atualizar.sh (cron)
+├── deploy/          → units systemd (dashboard + timer de atualização)
 ├── data/            → loterias.db (SQLite)
 ├── assets/          → logo.svg
 ├── .streamlit/      → config.toml (tema dark)

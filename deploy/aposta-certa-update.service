@@ -6,8 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=fernando
-Group=fernando
+# Roda como root.
 WorkingDirectory=/opt/aposta_certa
 # --apenas-existentes: so atualiza loterias que ja tem dados na base.
 ExecStart=/opt/aposta_certa/venv/bin/python main.py coletar-todas --apenas-existentes

@@ -30,6 +30,7 @@ analysis/    → base.py, frequency.py, gaps.py, distribution.py,
                repeticoes.py, sazonal.py, backtest.py, extrapolacao.py,
                conferidor.py, chisquare.py, valor_esperado.py
 scripts/     → atualizar.sh (cron de atualização automática)
+deploy/      → units systemd (service + timer) + README de deploy
 assets/      → logo.svg (st.logo na sidebar)
 .streamlit/  → config.toml (tema dark)
 dashboard.py → 11 abas Streamlit
@@ -49,6 +50,8 @@ main.py      → CLI (coletar, coletar-todas, status)
 - Identidade visual no topo de `dashboard.py`: tema dark (`.streamlit/config.toml`),
   cor de marca por loteria (`LOTERIAS_CORES` → `COR_LOTERIA`), escalas curadas
   (`ESCALA_FREQ/QUENTE/DIV`), template Plotly único `"aposta"` e logo via `st.logo`
+- Deploy em produção via systemd (`deploy/`): projeto em `/opt/aposta_certa`, roda como
+  root, dashboard na porta 80, timer de atualização diário (21h30)
 
 ## Extrapolação (analysis/extrapolacao.py)
 

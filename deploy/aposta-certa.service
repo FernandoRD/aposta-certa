@@ -6,8 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=fernando
-Group=fernando
+# Roda como root — bind direto na porta 80, sem capabilities extras.
 WorkingDirectory=/opt/aposta_certa
 ExecStart=/opt/aposta_certa/venv/bin/streamlit run dashboard.py \
     --server.port 80 \
@@ -16,10 +15,6 @@ ExecStart=/opt/aposta_certa/venv/bin/streamlit run dashboard.py \
     --browser.gatherUsageStats false
 Restart=on-failure
 RestartSec=5
-
-# Permite bind na porta 80 (privilegiada) rodando como usuario nao-root.
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
 # Endurecimento basico
 NoNewPrivileges=true
