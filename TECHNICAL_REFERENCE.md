@@ -89,14 +89,14 @@ Retorna 404 para concursos inexistentes. A API não tem autenticação mas exige
 
 | Chave | Nome | Mín dezenas | Máx dezenas | Total (Jun/2026) |
 | --- | --- | --- | --- | --- |
-| `megasena` | Mega-Sena | 6 | 20 | 3016 |
-| `lotofacil` | Lotofácil | 15 | 20 | 3706 |
-| `quina` | Quina | 5 | 15 | 7046 |
-| `lotomania` | Lotomania | 50 | 50 | 2934 |
-| `duplasena` | Dupla Sena | 6 | 15 | 2967 |
-| `timemania` | Timemania | 10 | 10 | 2401 |
-| `diadesorte` | Dia de Sorte | 7 | 15 | 1223 |
-| `supersete` | Super Sete | 7 | 7 | 857 |
+| `megasena` | Mega-Sena | 6 | 20 | 3021 |
+| `lotofacil` | Lotofácil | 15 | 20 | 3716 |
+| `quina` | Quina | 5 | 15 | 7050 |
+| `lotomania` | Lotomania | 50 | 50 | 2939 |
+| `duplasena` | Dupla Sena | 6 | 15 | 2972 |
+| `timemania` | Timemania | 10 | 10 | 2406 |
+| `diadesorte` | Dia de Sorte | 7 | 15 | 1228 |
+| `supersete` | Super Sete | 7 | 7 | 862 |
 
 Os limites por loteria ficam em `collector/models.py` como `LOTERIAS_LIMITES: dict[str, tuple[int, int]]`.
 O mapeamento chave → nome amigável fica em `LOTERIAS: dict[str, str]`.
@@ -213,9 +213,9 @@ periodos = frequencia_por_periodo("megasena", janela=100)
 # dict{label: dict{numero: contagem}}
 ```
 
-**Resultado Mega-Sena (3016 concursos):**
-- Mais sorteado: **10** (353 vezes, 11.7%)
-- Menos sorteado: **26** (248 vezes, 8.22%)
+**Resultado Mega-Sena (3021 concursos):**
+- Mais sorteado: **10** (353 vezes, 11.68%)
+- Menos sorteado: **26** (249 vezes, 8.24%)
 
 ---
 
@@ -700,7 +700,7 @@ Após `limpar_loteria`, o dashboard invalida o cache LRU automaticamente
 Na primeira chamada por loteria, carrega todos os registros do SQLite.
 Chamadas subsequentes na mesma sessão Python retornam em cache.
 
-| Operação | Tempo (Mega-Sena, 3016 concursos) |
+| Operação | Tempo (Mega-Sena, 3021 concursos) |
 | --- | --- |
 | `carregar_sorteios` (1ª vez) | ~80ms |
 | `carregar_sorteios` (cache) | <1ms |

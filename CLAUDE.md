@@ -38,7 +38,7 @@ main.py      → CLI (coletar, coletar-todas, status)
 
 ## Estado atual
 
-- Mega-Sena: 3016 concursos coletados (completo até Jun/2026)
+- Mega-Sena: 3021 concursos coletados (completo até Jun/2026)
 - Dashboard funcional com 11 abas (inclui Conferidor, Concurso e Gerenciar)
 - `analysis/base.py` usa `lru_cache` — o gerenciador limpa o cache após coleta
 - Gerador aplica 5 filtros estatísticos: soma, paridade, consecutivos, quadrantes, finais

@@ -105,14 +105,14 @@ Q3 (31-35 / 41-45 / 51-55) │ Q4 (36-40 / 46-50 / 56-60)
 
 | Chave | Nome | Dezenas (min–máx) | Concursos (Jun/2026) |
 | --- | --- | --- | --- |
-| `megasena` | Mega-Sena | 6–20 | 3016 |
-| `lotofacil` | Lotofácil | 15–20 | 3706 |
-| `quina` | Quina | 5–15 | 7046 |
-| `lotomania` | Lotomania | 50–50 | 2934 |
-| `duplasena` | Dupla Sena | 6–15 | 2967 |
-| `timemania` | Timemania | 10–10 | 2401 |
-| `diadesorte` | Dia de Sorte | 7–15 | 1223 |
-| `supersete` | Super Sete | 7–7 | 857 |
+| `megasena` | Mega-Sena | 6–20 | 3021 |
+| `lotofacil` | Lotofácil | 15–20 | 3716 |
+| `quina` | Quina | 5–15 | 7050 |
+| `lotomania` | Lotomania | 50–50 | 2939 |
+| `duplasena` | Dupla Sena | 6–15 | 2972 |
+| `timemania` | Timemania | 10–10 | 2406 |
+| `diadesorte` | Dia de Sorte | 7–15 | 1228 |
+| `supersete` | Super Sete | 7–7 | 862 |
 
 ---
 
