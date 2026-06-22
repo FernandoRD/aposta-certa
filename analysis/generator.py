@@ -72,6 +72,7 @@ def gerar_jogo(
     Estratégias:
     - 'balanceado'  : mistura dezenas quentes, frias e atrasadas
     - 'quente'      : favorece dezenas com maior frequência histórica
+    - 'frio'        : favorece dezenas com menor frequência histórica
     - 'atrasado'    : favorece dezenas que estão demorando mais que o normal
     - 'aleatorio'   : seleção aleatória pura (baseline de comparação)
 
@@ -102,6 +103,14 @@ def gerar_jogo(
 
     if estrategia == "quente":
         pool = quentes if len(quentes) >= tamanho else todos
+        for _ in range(MAX):
+            jogo = sorted(rng.sample(pool, tamanho))
+            if _valido(jogo, stats, dist_par):
+                return jogo
+        return sorted(rng.sample(pool, tamanho))
+
+    if estrategia == "frio":
+        pool = frias if len(frias) >= tamanho else todos
         for _ in range(MAX):
             jogo = sorted(rng.sample(pool, tamanho))
             if _valido(jogo, stats, dist_par):

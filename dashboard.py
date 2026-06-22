@@ -1,3 +1,4 @@
+import copy
 import subprocess
 import sys
 import threading
@@ -6,6 +7,7 @@ from pathlib import Path
 import streamlit as st
 import plotly.graph_objects as go
 import plotly.express as px
+import plotly.io as pio
 import pandas as pd
 
 from collector.storage import contar_concursos, ultimo_concurso_salvo, limpar_loteria
@@ -36,7 +38,9 @@ from analysis.sazonal import (
     numeros_mais_sazonais,
 )
 from analysis.backtest import backtest
-from analysis.extrapolacao import extrapolar_proximos, validar_extrapolacao
+from analysis.extrapolacao import (
+    extrapolar_proximos, validar_extrapolacao, extrapolar_polinomial, extrapolar,
+)
 from analysis.conferidor import conferir_jogo, estatisticas_conferencia
 from analysis.chisquare import teste_uniformidade, zscore_numeros
 from analysis.valor_esperado import (
@@ -50,6 +54,67 @@ st.set_page_config(
     page_title="Aposta Certa",
     page_icon="🎰",
     layout="wide",
+)
+
+# ── Identidade visual ─────────────────────────────────────────────────────────
+# Cor de marca por loteria (tons inspirados nas identidades oficiais da Caixa).
+LOTERIAS_CORES = {
+    "megasena":   "#1bbf7a",
+    "lotofacil":  "#b0319e",
+    "quina":      "#4b3bd6",
+    "lotomania":  "#f5821f",
+    "duplasena":  "#c0392b",
+    "timemania":  "#16b06a",
+    "diadesorte": "#d39a2d",
+    "supersete":  "#9bcb3c",
+}
+
+# Escalas de cor curadas, usadas de forma consistente em todos os gráficos.
+ESCALA_FREQ = "Tealgrn"   # contagens/frequências (quanto mais escuro, maior)
+ESCALA_QUENTE = "OrRd"    # atraso/atenção (gaps, MAE, desvios)
+ESCALA_DIV = "RdYlGn"     # acima/abaixo de uma referência (lift, acertos)
+
+# Cores fixas para séries pontuais.
+COR_REF = "#8a93a6"       # médias, referências, série "aleatória"
+COR_HIST = "#9db4d4"      # série histórica (pontos)
+COR_AJUSTE = "#e8833a"    # linha de ajuste/modelo
+COR_ALERTA = "#e0556b"    # break-even, ±3σ, limites críticos
+
+_PLOT_CONFIG = {"displayModeBar": False}
+
+# Template Plotly único: fundo transparente para fundir com o tema do Streamlit.
+_tpl = copy.deepcopy(pio.templates["plotly_dark"])
+_tpl.layout.paper_bgcolor = "rgba(0,0,0,0)"
+_tpl.layout.plot_bgcolor = "rgba(0,0,0,0)"
+_tpl.layout.font.family = "sans-serif"
+_tpl.layout.font.color = "#cfd5e1"
+_tpl.layout.colorway = ["#1bbf7a", "#4b3bd6", "#f5821f", "#b0319e", "#d39a2d", "#9bcb3c"]
+_tpl.layout.margin = dict(l=50, r=24, t=56, b=44)
+_tpl.layout.title.x = 0.0
+_tpl.layout.title.font.size = 16
+pio.templates["aposta"] = _tpl
+pio.templates.default = "aposta"
+px.defaults.template = "aposta"
+px.defaults.color_continuous_scale = ESCALA_FREQ
+
+# CSS leve: cartões de métrica e refinos de espaçamento.
+st.markdown(
+    """
+    <style>
+      [data-testid="stMetric"] {
+        background: #171b23;
+        border: 1px solid #262b36;
+        border-radius: 12px;
+        padding: 14px 16px;
+      }
+      [data-testid="stMetricLabel"] { opacity: .65; }
+      [data-testid="stMetricValue"] { font-weight: 700; }
+      .stTabs [data-baseweb="tab-list"] { gap: 4px; }
+      .stTabs [data-baseweb="tab"] { border-radius: 8px 8px 0 0; }
+      div[data-testid="stSidebarUserContent"] { padding-top: 8px; }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
 # ── Coleta em background (estado compartilhado) ───────────────────────────────
@@ -68,6 +133,13 @@ if "confirm_limpar" not in st.session_state:
 
 _PYTHON = sys.executable
 _MAIN = str(Path(__file__).parent / "main.py")
+_LOGO = str(Path(__file__).parent / "assets" / "logo.svg")
+
+# Logo da marca (topo da sidebar e do app).
+try:
+    st.logo(_LOGO, size="large")
+except Exception:
+    pass
 
 
 def _run_cmd(cmd: list[str]) -> None:
@@ -96,8 +168,7 @@ def _collecting() -> bool:
 # ── Sidebar ──────────────────────────────────────────────────────────────────
 
 with st.sidebar:
-    st.title("🎰 Aposta Certa")
-    st.caption("Análise estatística de loterias")
+    st.caption("Análise estatística de loterias da Caixa")
 
     loterias_disponiveis = {
         k: v for k, v in LOTERIAS.items() if contar_concursos(k) > 0
@@ -112,6 +183,9 @@ with st.sidebar:
         options=list(loterias_disponiveis.keys()),
         format_func=lambda k: loterias_disponiveis[k],
     )
+
+    # Cor de marca da loteria ativa — usada como destaque em gráficos e cabeçalho.
+    COR_LOTERIA = LOTERIAS_CORES.get(loteria, "#1bbf7a")
 
     total_concursos = contar_concursos(loteria)
     ultimo = ultimo_concurso_salvo(loteria)
@@ -128,6 +202,141 @@ with st.sidebar:
         step=50,
         help="Filtra a janela de análise. Use valores menores para capturar tendências recentes.",
     )
+
+# ── Helpers de extrapolação (compartilhados pelas sub-abas) ───────────────────
+
+_AVISO_EXTRAP = (
+    "Loterias são independentes — estes ajustes descrevem a tendência da série "
+    "histórica, não preveem o resultado. Use como referência complementar."
+)
+
+
+def _controles_extrap(key_prefix: str):
+    """Controles comuns: quantidade de dezenas e janela de treino."""
+    pmin, pmax = LOTERIAS_LIMITES.get(loteria, (6, 6))
+    c1, c2 = st.columns(2)
+    with c1:
+        if pmin == pmax:
+            n = pmin
+            st.metric("Dezenas no jogo", n)
+        else:
+            n = st.slider(
+                "Dezenas no jogo", pmin, pmax, pmin, key=f"{key_prefix}_n",
+                help=f"Quantas dezenas o jogo terá. Mínimo {pmin}, máximo {pmax} (regra da Caixa).",
+            )
+    with c2:
+        un = st.slider(
+            "Últimos N sorteios", 100, total_concursos, min(500, total_concursos),
+            step=100, key=f"{key_prefix}_un",
+            help="Janela de histórico usada para ajustar cada modelo.",
+        )
+    return int(n), int(un)
+
+
+def _mostrar_extrap(res: dict, key_prefix: str):
+    """Renderiza jogo sugerido, tabela por posição e gráficos de uma extrapolação."""
+    jogo = res["jogo_sugerido"]
+    jogo_fmt = "  ".join(f"**{n:02d}**" for n in jogo)
+    st.success(f"Jogo sugerido ({res['n_dezenas']} dezenas): {jogo_fmt}")
+    st.caption(f"Soma: {sum(jogo)} · Treinado em {res['n_treino']} concursos")
+
+    pos = res["posicoes"]
+    df = pd.DataFrame([
+        {
+            "Posição": p["posicao"],
+            "Extrapolado": p["extrapolado"],
+            "Média histórica": p["media_historica"],
+            "Desvio": p["desvio_historico"],
+            "R²": p["r2"],
+        }
+        for p in pos
+    ])
+    st.dataframe(df, width='stretch', hide_index=True)
+
+    st.markdown("**Valor extrapolado por posição**")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=[p["posicao"] for p in pos], y=[p["extrapolado"] for p in pos],
+        mode="lines+markers", name="Extrapolado", line=dict(width=3, color=COR_LOTERIA),
+    ))
+    fig.add_trace(go.Scatter(
+        x=[p["posicao"] for p in pos], y=[p["media_historica"] for p in pos],
+        mode="lines", name="Média histórica", line=dict(width=1, dash="dot", color=COR_REF),
+    ))
+    fig.update_layout(
+        xaxis_title="Posição (quantil)", yaxis_title="Dezena", height=320,
+        xaxis=dict(tickmode="linear", dtick=1),
+    )
+    st.plotly_chart(fig, width='stretch', config=_PLOT_CONFIG)
+
+    st.markdown("**Ajuste por posição**")
+    sel = st.selectbox(
+        "Posição", [p["posicao"] for p in pos], key=f"{key_prefix}_sel",
+        help="Veja a série temporal de uma posição com o modelo ajustado e o ponto extrapolado.",
+    )
+    p = pos[sel - 1]
+    xh = list(range(len(p["serie"])))
+    fd = go.Figure()
+    fd.add_trace(go.Scatter(
+        x=xh, y=p["serie"], mode="markers", name="Série histórica",
+        marker=dict(size=4, color=COR_HIST),
+    ))
+    fd.add_trace(go.Scatter(
+        x=xh, y=p["ajuste"], mode="lines", name="Ajuste", line=dict(width=2, color=COR_AJUSTE),
+    ))
+    fd.add_trace(go.Scatter(
+        x=[len(p["serie"])], y=[p["extrapolado"]], mode="markers",
+        name="Extrapolado", marker=dict(size=12, color=COR_LOTERIA, symbol="star"),
+    ))
+    fd.update_layout(
+        xaxis_title="Índice do sorteio (janela de treino)", yaxis_title="Valor",
+        height=320,
+    )
+    st.plotly_chart(fd, width='stretch', config=_PLOT_CONFIG)
+    st.caption(f"R² do ajuste nesta posição: {p['r2']}")
+
+
+def _render_aba_extrap(key, titulo, descricao, metodo, param_fn=None):
+    """Monta uma sub-aba de extrapolação completa para `metodo`.
+
+    `param_fn(key)` renderiza controles específicos do método e devolve um dict de
+    parâmetros repassados a `extrapolar`."""
+    st.subheader(titulo)
+    st.markdown(descricao)
+
+    n, un = _controles_extrap(key)
+    params = param_fn(key) if param_fn else {}
+
+    if st.button("Extrapolar", type="primary", key=f"btn_{key}"):
+        st.session_state[f"res_{key}"] = (
+            loteria, extrapolar(loteria, n, metodo, ultimos_n=un, **params)
+        )
+
+    cached = st.session_state.get(f"res_{key}")
+    if cached and cached[0] == loteria:
+        _mostrar_extrap(cached[1], key)
+    elif cached:
+        st.info("A loteria selecionada mudou — clique em **Extrapolar** novamente.")
+
+
+# ── Cabeçalho principal ───────────────────────────────────────────────────────
+
+st.markdown(
+    f"""
+    <div style="display:flex;align-items:center;gap:14px;
+                border-left:5px solid {COR_LOTERIA};
+                padding:4px 0 4px 16px;margin:0 0 10px 0;">
+      <span style="font-size:34px;line-height:1;">🎰</span>
+      <div>
+        <div style="font-size:26px;font-weight:700;line-height:1.15;">Aposta Certa</div>
+        <div style="opacity:.6;font-size:14px;">
+          {loterias_disponiveis[loteria]} · {total_concursos} concursos · análise estatística
+        </div>
+      </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 # ── Tabs ─────────────────────────────────────────────────────────────────────
 
@@ -159,12 +368,12 @@ with tab_freq:
         x="numero",
         y="contagem",
         color="contagem",
-        color_continuous_scale="RdYlGn",
+        color_continuous_scale=ESCALA_FREQ,
         labels={"numero": "Número", "contagem": "Vezes sorteado"},
         title=f"Frequência de cada dezena — {loterias_disponiveis[loteria]} (últimos {ultimos_n} concursos)",
     )
     fig.update_layout(coloraxis_showscale=False, height=400)
-    st.plotly_chart(fig, width='stretch')
+    st.plotly_chart(fig, width='stretch', config=_PLOT_CONFIG)
 
     col1, col2 = st.columns(2)
 
@@ -203,7 +412,7 @@ with tab_freq:
             height=350,
             xaxis_tickangle=-45,
         )
-        st.plotly_chart(fig2, width='stretch')
+        st.plotly_chart(fig2, width='stretch', config=_PLOT_CONFIG)
 
 # ── Tab 2: Gaps ───────────────────────────────────────────────────────────────
 
@@ -218,12 +427,12 @@ with tab_gaps:
         x="numero",
         y="gap",
         color="gap",
-        color_continuous_scale="OrRd",
+        color_continuous_scale=ESCALA_QUENTE,
         labels={"numero": "Número", "gap": "Concursos sem sair"},
         title="Gap atual de cada número",
     )
     fig.update_layout(coloraxis_showscale=False, height=400)
-    st.plotly_chart(fig, width='stretch')
+    st.plotly_chart(fig, width='stretch', config=_PLOT_CONFIG)
 
     col1, col2 = st.columns(2)
 
@@ -267,7 +476,7 @@ with tab_dist:
         values = list(par_dist.values())
         fig_par = px.pie(names=labels, values=values, title="Distribuição de pares e ímpares")
         fig_par.update_layout(height=350)
-        st.plotly_chart(fig_par, width='stretch')
+        st.plotly_chart(fig_par, width='stretch', config=_PLOT_CONFIG)
 
     with col2:
         st.subheader("Números Consecutivos por Sorteio")
@@ -278,7 +487,7 @@ with tab_dist:
         )
         fig_cons = px.bar(df_consec, x="Consecutivos", y="Frequência")
         fig_cons.update_layout(height=350)
-        st.plotly_chart(fig_cons, width='stretch')
+        st.plotly_chart(fig_cons, width='stretch', config=_PLOT_CONFIG)
 
     st.subheader("Soma das Dezenas por Sorteio")
     stats_soma = estatisticas_soma(loteria)
@@ -292,16 +501,16 @@ with tab_dist:
             labels={"x": "Soma das dezenas", "y": "Frequência"},
             title="Histograma da soma das dezenas",
         )
-        fig_soma.add_vline(x=stats_soma["media"], line_dash="dash", line_color="red",
+        fig_soma.add_vline(x=stats_soma["media"], line_dash="dash", line_color=COR_REF,
                            annotation_text=f"Média: {stats_soma['media']}")
         fig_soma.add_vrect(
             x0=stats_soma["percentil_25"],
             x1=stats_soma["percentil_75"],
-            fillcolor="green", opacity=0.1,
+            fillcolor=COR_LOTERIA, opacity=0.12,
             annotation_text="50% central",
         )
         fig_soma.update_layout(height=380)
-        st.plotly_chart(fig_soma, width='stretch')
+        st.plotly_chart(fig_soma, width='stretch', config=_PLOT_CONFIG)
 
         cols = st.columns(5)
         for col, (k, v) in zip(cols, stats_soma.items()):
@@ -318,7 +527,7 @@ with tab_dist:
         fig_faixas = px.bar(df_faixas, x="Faixa", y="Média por sorteio",
                             title="Média de números sorteados por faixa (décadas)")
         fig_faixas.update_layout(height=350)
-        st.plotly_chart(fig_faixas, width='stretch')
+        st.plotly_chart(fig_faixas, width='stretch', config=_PLOT_CONFIG)
 
 # ── Tab 4: Correlações ────────────────────────────────────────────────────────
 
@@ -346,14 +555,14 @@ with tab_corr:
                 x="par_label",
                 y="lift",
                 color="lift",
-                color_continuous_scale="RdYlGn",
+                color_continuous_scale=ESCALA_DIV,
                 labels={"par_label": "Par", "lift": "Lift"},
                 title="Top 30 pares com maior lift",
             )
-            fig_lift.add_hline(y=1.0, line_dash="dash", line_color="gray",
+            fig_lift.add_hline(y=1.0, line_dash="dash", line_color=COR_REF,
                                annotation_text="Independência (lift=1)")
             fig_lift.update_layout(coloraxis_showscale=False, height=400, xaxis_tickangle=-45)
-            st.plotly_chart(fig_lift, width='stretch')
+            st.plotly_chart(fig_lift, width='stretch', config=_PLOT_CONFIG)
         else:
             st.warning(f"São necessários pelo menos {min_sorteios} concursos para análise de pares.")
 
@@ -379,7 +588,7 @@ with tab_corr:
             title="Top 15 trios mais frequentes",
         )
         fig_trios.update_layout(height=350, xaxis_tickangle=-45)
-        st.plotly_chart(fig_trios, width='stretch')
+        st.plotly_chart(fig_trios, width='stretch', config=_PLOT_CONFIG)
 
 # ── Tab 5: Gerador ────────────────────────────────────────────────────────────
 
@@ -399,16 +608,18 @@ with tab_gen:
     with col1:
         estrategia = st.selectbox(
             "Estratégia",
-            options=["balanceado", "quente", "atrasado", "aleatorio"],
+            options=["balanceado", "quente", "frio", "atrasado", "aleatorio"],
             format_func=lambda x: {
                 "balanceado": "⚖️ Balanceado (quente + atrasado + frio)",
                 "quente": "🔥 Quentes (maior frequência histórica)",
+                "frio": "🧊 Frios (menor frequência histórica)",
                 "atrasado": "⏳ Atrasados (gap acima da média)",
                 "aleatorio": "🎲 Aleatório puro (baseline)",
             }[x],
             help=(
                 "Balanceado: mistura números quentes, atrasados e neutros — recomendado. "
                 "Quente: prioriza os mais frequentes no período selecionado. "
+                "Frio: prioriza os menos frequentes no período selecionado. "
                 "Atrasado: prioriza números com gap acima da média histórica. "
                 "Aleatório: sem filtro — use como referência de comparação."
             ),
@@ -486,7 +697,7 @@ with tab_mapa:
         z=grade,
         x=[str(n) for n in nums],
         y=[str(n) for n in nums],
-        colorscale="YlOrRd",
+        colorscale=ESCALA_FREQ,
         hoverongaps=False,
         hovertemplate="Par (%{x}, %{y}): %{z} co-ocorrências<extra></extra>",
     ))
@@ -496,7 +707,7 @@ with tab_mapa:
         yaxis=dict(tickfont=dict(size=9), dtick=1),
         title="Co-ocorrência entre pares de números",
     )
-    st.plotly_chart(fig_heat, width='stretch')
+    st.plotly_chart(fig_heat, width='stretch', config=_PLOT_CONFIG)
 
     st.divider()
     st.subheader("Repetições entre Sorteios Consecutivos")
@@ -519,10 +730,10 @@ with tab_mapa:
         fig_rep = px.bar(
             df_rep, x="Repetições", y="Sorteios",
             title="Distribuição de dezenas repetidas entre sorteios consecutivos",
-            color="Sorteios", color_continuous_scale="Blues",
+            color="Sorteios", color_continuous_scale=ESCALA_FREQ,
         )
         fig_rep.update_layout(coloraxis_showscale=False, height=300)
-        st.plotly_chart(fig_rep, width='stretch')
+        st.plotly_chart(fig_rep, width='stretch', config=_PLOT_CONFIG)
 
     st.subheader("Evolução da média de repetições (janela 50 sorteios)")
     serie_rep = serie_temporal_repeticoes(loteria, janela=50)
@@ -532,7 +743,7 @@ with tab_mapa:
         labels={"concurso": "Concurso", "media_movel": "Média de repetições"},
     )
     fig_serie.update_layout(height=300)
-    st.plotly_chart(fig_serie, width='stretch')
+    st.plotly_chart(fig_serie, width='stretch', config=_PLOT_CONFIG)
 
     st.subheader("Números que mais se repetem entre sorteios consecutivos")
     mais_rep = numeros_com_mais_repeticoes(loteria, top_n=15)
@@ -540,9 +751,9 @@ with tab_mapa:
         df_mr = pd.DataFrame(mais_rep)
         df_mr.columns = ["Número", "Vezes repetido", "% sorteios"]
         fig_mr = px.bar(df_mr, x="Número", y="Vezes repetido",
-                        color="Vezes repetido", color_continuous_scale="Reds")
+                        color="Vezes repetido", color_continuous_scale=ESCALA_FREQ)
         fig_mr.update_layout(coloraxis_showscale=False, height=300)
-        st.plotly_chart(fig_mr, width='stretch')
+        st.plotly_chart(fig_mr, width='stretch', config=_PLOT_CONFIG)
 
 # ── Tab 7: Sazonalidade ───────────────────────────────────────────────────────
 
@@ -579,7 +790,7 @@ with tab_sazonal:
                 xaxis_title="Mês", yaxis_title="Taxa (aparições / sorteios do mês)",
                 height=350, title="Taxa de aparição por mês",
             )
-            st.plotly_chart(fig_mes, width='stretch')
+            st.plotly_chart(fig_mes, width='stretch', config=_PLOT_CONFIG)
 
     vol_mes = sorteios_por_mes(loteria)
     df_vol = pd.DataFrame(
@@ -588,7 +799,7 @@ with tab_sazonal:
     fig_vol = px.bar(df_vol, x="Mês", y="Sorteios",
                      title="Volume de sorteios por mês (histórico)")
     fig_vol.update_layout(height=250)
-    st.plotly_chart(fig_vol, width='stretch')
+    st.plotly_chart(fig_vol, width='stretch', config=_PLOT_CONFIG)
 
     # --- Por dia da semana ---
     st.subheader("Frequência por Dia da Semana")
@@ -616,14 +827,14 @@ with tab_sazonal:
                 yaxis_title="Taxa", height=350,
                 title="Taxa de aparição por dia da semana",
             )
-            st.plotly_chart(fig_dia, width='stretch')
+            st.plotly_chart(fig_dia, width='stretch', config=_PLOT_CONFIG)
 
     vol_dia = sorteios_por_dia_semana(loteria)
     df_dia = pd.DataFrame([(d, v) for d, v in vol_dia.items()], columns=["Dia", "Sorteios"])
     fig_vdia = px.bar(df_dia, x="Dia", y="Sorteios",
                       title="Volume de sorteios por dia da semana")
     fig_vdia.update_layout(height=250)
-    st.plotly_chart(fig_vdia, width='stretch')
+    st.plotly_chart(fig_vdia, width='stretch', config=_PLOT_CONFIG)
 
     # --- Números mais sazonais ---
     st.subheader("Números com Maior Variação Sazonal")
@@ -638,10 +849,18 @@ with tab_sazonal:
 
 with tab_avancado:
     st.header("Análises Avançadas")
+    st.caption(f"⚠️ {_AVISO_EXTRAP}")
 
-    sub_bt, sub_ext, sub_chi, sub_ev = st.tabs([
+    (sub_bt, sub_ext, sub_poli, sub_lsq, sub_lowess, sub_spline,
+     sub_huber, sub_mm, sub_chi, sub_ev) = st.tabs([
         "📈 Backtest de Estratégias",
         "🔭 Extrapolação por Posição",
+        "📊 Extrapolação Polinomial",
+        "📏 Mínimos Quadrados (LSQ)",
+        "🌐 LOWESS / LOESS",
+        "〰️ Spline Suavizante",
+        "🛡️ Regressão Robusta",
+        "📉 Média Móvel + Linear",
         "📐 Qualidade Estatística",
         "💰 Valor Esperado",
     ])
@@ -657,9 +876,10 @@ with tab_avancado:
         col1, col2, col3 = st.columns(3)
         with col1:
             bt_estrategia = st.selectbox(
-                "Estratégia", ["balanceado", "quente", "atrasado", "aleatorio"],
+                "Estratégia", ["balanceado", "quente", "frio", "atrasado", "aleatorio"],
                 format_func=lambda x: {"balanceado": "⚖️ Balanceado", "quente": "🔥 Quente",
-                                        "atrasado": "⏳ Atrasado", "aleatorio": "🎲 Aleatório"}[x],
+                                        "frio": "🧊 Frio", "atrasado": "⏳ Atrasado",
+                                        "aleatorio": "🎲 Aleatório"}[x],
                 key="bt_est",
                 help="Estratégia a ser simulada. O aleatório serve como baseline — uma estratégia útil deve superar o aleatório consistentemente.",
             )
@@ -706,9 +926,9 @@ with tab_avancado:
                 )
                 fig_est = px.bar(df_dist_est, x="Acertos", y="Sorteios",
                                  title="Distribuição de acertos — estratégia",
-                                 color="Sorteios", color_continuous_scale="Greens")
+                                 color="Sorteios", color_continuous_scale=ESCALA_FREQ)
                 fig_est.update_layout(coloraxis_showscale=False, height=300)
-                st.plotly_chart(fig_est, width='stretch')
+                st.plotly_chart(fig_est, width='stretch', config=_PLOT_CONFIG)
 
             with col2:
                 dist_ale = bt["aleatorio_stats"]["distribuicao"]
@@ -720,7 +940,7 @@ with tab_avancado:
                                  title="Distribuição de acertos — aleatório",
                                  color="Sorteios", color_continuous_scale="Greys")
                 fig_ale.update_layout(coloraxis_showscale=False, height=300)
-                st.plotly_chart(fig_ale, width='stretch')
+                st.plotly_chart(fig_ale, width='stretch', config=_PLOT_CONFIG)
 
             # Evolução dos acertos ao longo dos concursos testados
             detalhes = bt["detalhes"]
@@ -728,17 +948,17 @@ with tab_avancado:
             fig_evolucao = go.Figure()
             fig_evolucao.add_trace(go.Scatter(
                 x=df_det["concurso"], y=df_det["acertos_estrategia"],
-                mode="lines", name="Estratégia", line=dict(color="green"),
+                mode="lines", name="Estratégia", line=dict(color=COR_LOTERIA),
             ))
             fig_evolucao.add_trace(go.Scatter(
                 x=df_det["concurso"], y=df_det["acertos_aleatorio"],
-                mode="lines", name="Aleatório", line=dict(color="gray", dash="dot"),
+                mode="lines", name="Aleatório", line=dict(color=COR_REF, dash="dot"),
             ))
             fig_evolucao.update_layout(
                 xaxis_title="Concurso", yaxis_title="Acertos",
                 height=300, title="Acertos por concurso ao longo do tempo",
             )
-            st.plotly_chart(fig_evolucao, width='stretch')
+            st.plotly_chart(fig_evolucao, width='stretch', config=_PLOT_CONFIG)
 
     # ── Extrapolação ──────────────────────────────────────────────────────────
     with sub_ext:
@@ -752,6 +972,16 @@ with tab_avancado:
             "Loterias são independentes — esta análise detecta padrões estatísticos na série, "
             "não prevê o futuro. Use como referência complementar, não como previsão."
         )
+        with st.expander("ℹ️ Os 6 métodos usados"):
+            st.markdown(
+                "- **Regressão Linear** — ajusta uma reta à série e projeta o próximo ponto (tendência média).\n"
+                "- **Regressão Polinomial** — ajusta um polinômio (grau 3), captando curvaturas da série.\n"
+                "- **Média Móvel (10)** — média dos 10 valores mais recentes; ignora tendência, reflete o nível atual.\n"
+                "- **Suavização Exponencial** — média ponderada que dá mais peso aos sorteios recentes (α = 0,3).\n"
+                "- **Autorregressão AR(5)** — prevê o próximo valor como combinação linear dos 5 anteriores.\n"
+                "- **FFT (5 harmônicos)** — reconstrói a série com seus harmônicos dominantes e estende o próximo ponto.\n\n"
+                "A **sugestão final** de cada posição é a *mediana* entre os seis métodos."
+            )
 
         col1, col2 = st.columns(2)
         with col1:
@@ -812,14 +1042,14 @@ with tab_avancado:
                 y=[r["mediana"] for r in ext_res],
                 mode="lines+markers",
                 name="Mediana (sugestão)",
-                line=dict(width=3, dash="dash", color="black"),
+                line=dict(width=3, dash="dash", color=COR_LOTERIA),
             ))
             fig_ext.add_trace(go.Scatter(
                 x=posicoes,
                 y=[r["media_historica"] for r in ext_res],
                 mode="lines",
                 name="Média histórica",
-                line=dict(width=1, dash="dot", color="gray"),
+                line=dict(width=1, dash="dot", color=COR_REF),
             ))
             fig_ext.update_layout(
                 xaxis_title="Posição no sorteio",
@@ -827,7 +1057,7 @@ with tab_avancado:
                 height=400,
                 xaxis=dict(tickmode="linear", dtick=1),
             )
-            st.plotly_chart(fig_ext, width='stretch')
+            st.plotly_chart(fig_ext, width='stretch', config=_PLOT_CONFIG)
 
             if ext_mae:
                 st.subheader("Validação — Erro Médio Absoluto (MAE) por método")
@@ -840,9 +1070,220 @@ with tab_avancado:
                     columns=["Método", "MAE médio"],
                 )
                 fig_mae = px.bar(df_mae, x="Método", y="MAE médio",
-                                 color="MAE médio", color_continuous_scale="RdYlGn_r")
+                                 color="MAE médio", color_continuous_scale=ESCALA_QUENTE)
                 fig_mae.update_layout(coloraxis_showscale=False, height=300, xaxis_tickangle=-20)
-                st.plotly_chart(fig_mae, width='stretch')
+                st.plotly_chart(fig_mae, width='stretch', config=_PLOT_CONFIG)
+
+    # ── Extrapolação Polinomial (por quantidade de dezenas) ───────────────────
+    with sub_poli:
+        st.subheader("Extrapolação Polinomial")
+        st.info(
+            "Você escolhe **quantas dezenas** quer no jogo. Cada uma vira uma posição "
+            "(quantil) cuja série histórica recebe um ajuste polinomial, e o próximo "
+            "valor é extrapolado. Quando a quantidade é maior que o tamanho do sorteio, "
+            "as posições extras vêm da interpolação por quantis do histórico."
+        )
+        st.warning(
+            "Loterias são independentes — o ajuste polinomial descreve a tendência da "
+            "série, não prevê o resultado. Use como referência complementar."
+        )
+
+        poli_min, poli_max = LOTERIAS_LIMITES.get(loteria, (6, 6))
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            if poli_min == poli_max:
+                poli_n = poli_min
+                st.metric("Dezenas no jogo", poli_n)
+            else:
+                poli_n = st.slider(
+                    "Dezenas no jogo", poli_min, poli_max, poli_min,
+                    help=f"Quantas dezenas o jogo terá. Mínimo {poli_min}, máximo {poli_max} (regra da Caixa).",
+                )
+        with col2:
+            poli_grau = st.slider(
+                "Grau do polinômio", 1, 8, 3,
+                help="Grau do ajuste. 1 = reta (tendência linear). Graus altos capturam curvas, mas tendem a oscilar e exagerar na extrapolação (overfitting).",
+            )
+        with col3:
+            poli_ultimos_n = st.slider(
+                "Últimos N sorteios", 100, total_concursos, 500, step=100, key="poli_n",
+                help="Janela de histórico usada para ajustar cada polinômio.",
+            )
+
+        if st.button("Extrapolar", type="primary", key="btn_poli"):
+            with st.spinner("Ajustando polinômios..."):
+                st.session_state["poli_resultado"] = extrapolar_polinomial(
+                    loteria, n_dezenas=int(poli_n), grau=int(poli_grau),
+                    ultimos_n=poli_ultimos_n,
+                )
+
+        if "poli_resultado" in st.session_state:
+            poli_res = st.session_state["poli_resultado"]
+            poli_pos = poli_res["posicoes"]
+
+            jogo = poli_res["jogo_sugerido"]
+            jogo_fmt = "  ".join(f"**{n:02d}**" for n in jogo)
+            st.success(
+                f"Jogo sugerido ({poli_res['n_dezenas']} dezenas, grau {poli_res['grau']}): "
+                f"{jogo_fmt}"
+            )
+            st.caption(f"Soma: {sum(jogo)} · Treinado em {poli_res['n_treino']} concursos")
+
+            # Tabela por posição
+            df_poli = pd.DataFrame([
+                {
+                    "Posição": p["posicao"],
+                    "Extrapolado": p["extrapolado"],
+                    "Média histórica": p["media_historica"],
+                    "Desvio": p["desvio_historico"],
+                    "Grau usado": p["grau_usado"],
+                    "R²": p["r2"],
+                }
+                for p in poli_pos
+            ])
+            st.dataframe(df_poli, width='stretch', hide_index=True)
+
+            # Visão geral: valor extrapolado por posição
+            st.subheader("Valor extrapolado por posição")
+            fig_poli = go.Figure()
+            fig_poli.add_trace(go.Scatter(
+                x=[p["posicao"] for p in poli_pos],
+                y=[p["extrapolado"] for p in poli_pos],
+                mode="lines+markers", name="Extrapolado",
+                line=dict(width=3, color=COR_LOTERIA),
+            ))
+            fig_poli.add_trace(go.Scatter(
+                x=[p["posicao"] for p in poli_pos],
+                y=[p["media_historica"] for p in poli_pos],
+                mode="lines", name="Média histórica",
+                line=dict(width=1, dash="dot", color=COR_REF),
+            ))
+            fig_poli.update_layout(
+                xaxis_title="Posição (quantil)", yaxis_title="Dezena",
+                height=350, xaxis=dict(tickmode="linear", dtick=1),
+            )
+            st.plotly_chart(fig_poli, width='stretch', config=_PLOT_CONFIG)
+
+            # Detalhe de uma posição: série + ajuste + ponto extrapolado
+            st.subheader("Ajuste polinomial por posição")
+            pos_sel = st.selectbox(
+                "Posição", [p["posicao"] for p in poli_pos], key="poli_pos_sel",
+                help="Veja a série temporal de uma posição com o polinômio ajustado e o ponto extrapolado.",
+            )
+            p = poli_pos[pos_sel - 1]
+            x_hist = list(range(len(p["serie"])))
+            fig_det = go.Figure()
+            fig_det.add_trace(go.Scatter(
+                x=x_hist, y=p["serie"], mode="markers", name="Série histórica",
+                marker=dict(size=4, color=COR_HIST),
+            ))
+            fig_det.add_trace(go.Scatter(
+                x=x_hist, y=p["ajuste"], mode="lines", name=f"Polinômio (grau {p['grau_usado']})",
+                line=dict(width=2, color=COR_AJUSTE),
+            ))
+            fig_det.add_trace(go.Scatter(
+                x=[len(p["serie"])], y=[p["extrapolado"]], mode="markers",
+                name="Extrapolado", marker=dict(size=12, color=COR_LOTERIA, symbol="star"),
+            ))
+            fig_det.update_layout(
+                xaxis_title="Índice do sorteio (janela de treino)",
+                yaxis_title="Valor da posição", height=350,
+            )
+            st.plotly_chart(fig_det, width='stretch', config=_PLOT_CONFIG)
+            st.caption(
+                f"R² do ajuste: {p['r2']} — proporção da variância da série explicada pelo "
+                f"polinômio (1 = ajuste perfeito, ~0 = sem tendência capturada)."
+            )
+
+    # ── Mínimos Quadrados (LSQ) ───────────────────────────────────────────────
+    with sub_lsq:
+        def _params_lsq(key):
+            return {"grau": st.slider(
+                "Grau do ajuste", 1, 4, 1, key=f"{key}_grau",
+                help="1 = reta (tendência média global). Graus maiores ajustam curvas suaves, ainda por mínimos quadrados.",
+            )}
+        _render_aba_extrap(
+            "lsq",
+            "Regressão por Mínimos Quadrados (LSQ)",
+            "Ajusta uma reta (ou polinômio de baixo grau) **minimizando a soma dos "
+            "quadrados dos resíduos**, resolvida pelo solver de mínimos quadrados "
+            "(`lstsq`). Captura a tendência média global da série — é o ajuste linear "
+            "clássico (OLS), simples e estável.",
+            "lsq", _params_lsq,
+        )
+
+    # ── LOWESS / LOESS ────────────────────────────────────────────────────────
+    with sub_lowess:
+        def _params_lowess(key):
+            frac = st.slider(
+                "Fração de vizinhança", 0.1, 0.8, 0.3, step=0.05, key=f"{key}_frac",
+                help="Proporção dos pontos usada em cada ajuste local. Menor = curva mais sensível a variações locais; maior = mais suave.",
+            )
+            return {"frac": frac}
+        _render_aba_extrap(
+            "lowess",
+            "Regressão LOWESS / LOESS",
+            "**Regressão local ponderada**: para cada ponto ajusta uma reta usando "
+            "apenas os vizinhos próximos, com pesos tricúbicos (vizinhos mais próximos "
+            "pesam mais). Segue variações suaves da série sem impor uma forma global; "
+            "a *fração* controla o tamanho da vizinhança.",
+            "lowess", _params_lowess,
+        )
+
+    # ── Spline Suavizante ─────────────────────────────────────────────────────
+    with sub_spline:
+        def _params_spline(key):
+            lam = st.select_slider(
+                "Suavização (λ)", options=[1, 5, 10, 50, 100, 500, 1000],
+                value=50, key=f"{key}_lam",
+                help="Penaliza a curvatura. λ baixo segue de perto os dados; λ alto produz uma curva quase reta (mais suave).",
+            )
+            return {"lam": float(lam)}
+        _render_aba_extrap(
+            "spline",
+            "Spline Suavizante (Smoothing Spline)",
+            "Ajusta uma curva suave **penalizando a curvatura** (2ª diferença): um "
+            "compromisso entre seguir os dados e manter suavidade, controlado por **λ** "
+            "(suavizador de Whittaker). A extrapolação usa a *extensão natural* da "
+            "spline para o próximo ponto.",
+            "spline", _params_spline,
+        )
+
+    # ── Regressão Robusta (Huber) ─────────────────────────────────────────────
+    with sub_huber:
+        def _params_huber(key):
+            delta = st.slider(
+                "Limiar de Huber (δ)", 0.5, 3.0, 1.35, step=0.05, key=f"{key}_delta",
+                help="Resíduos (em desvios) acima de δ são tratados como outliers e perdem peso. δ menor = mais robusto/agressivo contra atípicos.",
+            )
+            return {"delta": delta}
+        _render_aba_extrap(
+            "huber",
+            "Regressão Robusta (Huber)",
+            "Regressão linear **robusta a outliers**: pondera para baixo os pontos "
+            "discrepantes via função de Huber, por mínimos quadrados reponderados "
+            "(IRLS). A tendência fica menos sensível a sorteios atípicos do que a "
+            "regressão linear comum. *(Alternativa ao RANSAC, com o mesmo objetivo.)*",
+            "huber", _params_huber,
+        )
+
+    # ── Média Móvel + Extrapolação Linear ─────────────────────────────────────
+    with sub_mm:
+        def _params_mm(key):
+            jan = st.slider(
+                "Janela da média móvel", 2, 50, 10, key=f"{key}_jan",
+                help="Número de sorteios na média móvel. Janelas maiores suavizam mais e reagem mais devagar à tendência recente.",
+            )
+            return {"janela": jan}
+        _render_aba_extrap(
+            "mm_linear",
+            "Média Móvel + Extrapolação Linear",
+            "**Suaviza** a série com uma média móvel (janela configurável) e ajusta "
+            "uma **reta** sobre o resultado, projetando a tendência recente para o "
+            "próximo sorteio. Reduz o ruído antes de estimar a direção da série.",
+            "mm_linear", _params_mm,
+        )
 
     # ── Qualidade Estatística (Qui-Quadrado) ──────────────────────────────────
 
@@ -905,31 +1346,31 @@ with tab_avancado:
             # Gráfico de barras dos z-scores
             fig_z = go.Figure()
             cores = [
-                "red" if abs(r["zscore"]) >= 3
-                else "orange" if abs(r["zscore"]) >= 2
-                else "steelblue"
+                COR_ALERTA if abs(r["zscore"]) >= 3
+                else COR_AJUSTE if abs(r["zscore"]) >= 2
+                else COR_LOTERIA
                 for r in zscores
             ]
             fig_z.add_trace(go.Bar(
                 x=[r["numero"] for r in sorted(zscores, key=lambda x: x["numero"])],
                 y=[r["zscore"] for r in sorted(zscores, key=lambda x: x["numero"])],
                 marker_color=[
-                    "red" if abs(r["zscore"]) >= 3
-                    else "orange" if abs(r["zscore"]) >= 2
-                    else "steelblue"
+                    COR_ALERTA if abs(r["zscore"]) >= 3
+                    else COR_AJUSTE if abs(r["zscore"]) >= 2
+                    else COR_LOTERIA
                     for r in sorted(zscores, key=lambda x: x["numero"])
                 ],
                 name="Z-Score",
             ))
-            fig_z.add_hline(y=2, line_dash="dash", line_color="orange", annotation_text="+2σ")
-            fig_z.add_hline(y=-2, line_dash="dash", line_color="orange", annotation_text="-2σ")
-            fig_z.add_hline(y=3, line_dash="dash", line_color="red", annotation_text="+3σ")
-            fig_z.add_hline(y=-3, line_dash="dash", line_color="red", annotation_text="-3σ")
+            fig_z.add_hline(y=2, line_dash="dash", line_color=COR_AJUSTE, annotation_text="+2σ")
+            fig_z.add_hline(y=-2, line_dash="dash", line_color=COR_AJUSTE, annotation_text="-2σ")
+            fig_z.add_hline(y=3, line_dash="dash", line_color=COR_ALERTA, annotation_text="+3σ")
+            fig_z.add_hline(y=-3, line_dash="dash", line_color=COR_ALERTA, annotation_text="-3σ")
             fig_z.update_layout(
                 xaxis_title="Número", yaxis_title="Z-Score", height=350,
                 xaxis=dict(tickmode="linear", dtick=1 if resultado_chi.get("n_numeros", 60) <= 30 else 5),
             )
-            st.plotly_chart(fig_z, width='stretch')
+            st.plotly_chart(fig_z, width='stretch', config=_PLOT_CONFIG)
 
             # Tabela com apenas os atípicos
             atipicos = [r for r in zscores if abs(r["zscore"]) >= 2]
@@ -1000,12 +1441,12 @@ with tab_avancado:
                     y=df_curva["ev_sena"],
                     mode="lines",
                     name="EV (faixa principal)",
-                    line=dict(color="green", width=2),
+                    line=dict(color=COR_LOTERIA, width=2),
                 ))
-                fig_ev.add_hline(y=0, line_dash="dash", line_color="red", annotation_text="Break-even")
+                fig_ev.add_hline(y=0, line_dash="dash", line_color=COR_ALERTA, annotation_text="Break-even")
                 if be:
                     fig_ev.add_vline(
-                        x=be / 1e6, line_dash="dot", line_color="orange",
+                        x=be / 1e6, line_dash="dot", line_color=COR_AJUSTE,
                         annotation_text=f"R$ {be/1e6:.0f}M",
                     )
                 fig_ev.update_layout(
@@ -1013,7 +1454,7 @@ with tab_avancado:
                     yaxis_title="Valor Esperado (R$)",
                     height=380,
                 )
-                st.plotly_chart(fig_ev, width='stretch')
+                st.plotly_chart(fig_ev, width='stretch', config=_PLOT_CONFIG)
 
             # Estatísticas históricas do prêmio principal
             st.subheader("Histórico do Prêmio Principal")
@@ -1119,11 +1560,11 @@ with tab_conf:
         with col2:
             fig_dist = px.bar(
                 df_dist, x="Acertos", y="Concursos",
-                color="Acertos", color_continuous_scale="RdYlGn",
+                color="Acertos", color_continuous_scale=ESCALA_DIV,
                 title="Distribuição de acertos por concurso",
             )
             fig_dist.update_layout(coloraxis_showscale=False, height=300)
-            st.plotly_chart(fig_dist, width='stretch')
+            st.plotly_chart(fig_dist, width='stretch', config=_PLOT_CONFIG)
 
         # Tabela detalhada
         st.subheader("Histórico detalhado")

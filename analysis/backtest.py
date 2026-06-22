@@ -31,6 +31,12 @@ def _gerar_jogo_com_historico(
             pool = todos
         return sorted(random.sample(pool, tamanho))
 
+    if estrategia == "frio":
+        pool = [n for n, _ in freq.most_common()[:-21:-1]]
+        if len(pool) < tamanho:
+            pool = todos
+        return sorted(random.sample(pool, tamanho))
+
     if estrategia == "atrasado":
         gaps = sorted(todos, key=lambda n: ultimo - ultima_vez.get(n, 0), reverse=True)
         pool = gaps[:20] if len(gaps) >= tamanho else todos

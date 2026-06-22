@@ -3,7 +3,7 @@
 ## Visão Geral
 
 Sistema de coleta histórica e análise estatística de loterias da Caixa Econômica Federal.
-Oferece coleta automatizada via API pública, armazenamento em SQLite, 15 módulos de análise
+Oferece coleta automatizada via API pública, armazenamento em SQLite, 14 módulos de análise
 em Python e dashboard interativo em Streamlit com 11 abas.
 
 > **Nota sobre previsibilidade:** Loterias são eventos independentes — cada sorteio não tem
@@ -31,7 +31,7 @@ aposta_certa/
 │   ├── repeticoes.py   # Repetições entre sorteios consecutivos
 │   ├── sazonal.py      # Padrões por mês e dia da semana
 │   ├── backtest.py     # Simulação histórica de estratégias
-│   ├── extrapolacao.py # Extrapolação por posição (6 métodos)
+│   ├── extrapolacao.py # Extrapolação por posição (6 métodos) + por quantidade de dezenas (6 métodos)
 │   ├── conferidor.py   # Conferência de jogos contra histórico
 │   ├── chisquare.py    # Qui-quadrado de uniformidade e z-score
 │   └── valor_esperado.py # Probabilidades exatas e valor esperado por jackpot
@@ -39,6 +39,10 @@ aposta_certa/
 │   └── atualizar.sh    # Script para cron (atualização automática)
 ├── data/
 │   └── loterias.db     # Banco SQLite
+├── assets/
+│   └── logo.svg        # Logo da marca (st.logo na sidebar)
+├── .streamlit/
+│   └── config.toml     # Tema dark do Streamlit
 ├── dashboard.py        # Interface Streamlit (11 abas)
 ├── main.py             # CLI de coleta
 └── requirements.txt
@@ -333,6 +337,7 @@ jogos = gerar_multiplos_jogos("megasena", quantidade=5, tamanho=6, estrategia="b
 | --- | --- |
 | `balanceado` | ~50% dezenas quentes + ~25% atrasadas + ~25% frias |
 | `quente` | Pool dos 20 números com maior frequência histórica |
+| `frio` | Pool dos 20 números com menor frequência histórica |
 | `atrasado` | Pool dos 20 números com maior gap atual |
 | `aleatorio` | Seleção aleatória pura (baseline de comparação) |
 
@@ -436,8 +441,10 @@ resultado["detalhes"]                    # list por concurso: jogo, real, acerto
 
 ### `analysis/extrapolacao.py`
 
-Trata a série histórica de cada posição (1ª menor, 2ª menor, ...) como sequência temporal
-e aplica 6 métodos de regressão/extrapolação.
+Dois enfoques de extrapolação sobre a série histórica:
+
+**1. Por posição (`extrapolar_proximos`)** — trata cada posição do sorteio (1ª menor,
+2ª menor, ...) como sequência temporal e combina 6 métodos via mediana.
 
 ```python
 from analysis.extrapolacao import extrapolar_proximos, validar_extrapolacao
@@ -448,8 +455,6 @@ resultado = extrapolar_proximos("megasena", ultimos_n=500)
 
 mae = validar_extrapolacao("megasena", ultimos_n_treino=400, ultimos_n_teste=50)
 ```
-
-**Métodos implementados:**
 
 | Método | MAE (Mega-Sena) |
 | --- | --- |
@@ -462,6 +467,46 @@ mae = validar_extrapolacao("megasena", ultimos_n_treino=400, ultimos_n_teste=50)
 
 A **sugestão final** é a mediana entre todos os métodos. O FFT apresenta MAE alto porque
 oscilações harmônicas amplificam com dados aleatórios.
+
+**2. Por quantidade de dezenas escolhida (`extrapolar`)** — permite escolher quantas
+dezenas o jogo terá (qualquer N dentro de `LOTERIAS_LIMITES`). Constrói N séries via
+**interpolação por quantis** (`series_por_quantil`): cada sorteio é tratado como amostra da
+função quantil daquele concurso, interpolada em N percentis `(j+0.5)/N`. Quando
+`N == tamanho do sorteio`, recupera exatamente as séries por posição.
+
+```python
+from analysis.extrapolacao import extrapolar, extrapolar_polinomial, METODOS
+
+res = extrapolar("megasena", n_dezenas=10, metodo="spline", ultimos_n=500, lam=50.0)
+# {posicoes: [{posicao, serie, ajuste, extrapolado, r2,
+#              media_historica, desvio_historico, **extras}],
+#  jogo_sugerido: list[int],  # N inteiros únicos, crescentes, dentro da faixa
+#  n_dezenas, metodo, params, n_min, n_max, n_treino}
+
+# Atalho retrocompatível (adiciona chave "grau"):
+res = extrapolar_polinomial("megasena", n_dezenas=10, grau=3)
+```
+
+Cada método é uma função `fit(y, **params) -> (proximo, ajuste, extras)`, registrada em
+`METODOS`:
+
+| `metodo` | Função | Técnica | Parâmetro |
+| --- | --- | --- | --- |
+| `polinomial` | `_fit_polinomial` | Regressão polinomial (`polyfit`) | `grau` (3) |
+| `lsq` | `_fit_lsq` | Mínimos quadrados (`lstsq`, base de Vandermonde) | `grau` (1) |
+| `lowess` | `_fit_lowess` | Regressão local ponderada (tricúbica), janela contígua | `frac` (0.3) |
+| `spline` | `_fit_spline` | Suavizador de Whittaker (penalidade na 2ª diferença) | `lam` (50.0) |
+| `huber` | `_fit_huber` | Regressão robusta de Huber (IRLS) | `delta` (1.35) |
+| `mm_linear` | `_fit_mm_linear` | Média móvel + reta sobre o suavizado | `janela` (10) |
+
+Helpers internos: `series_por_quantil` / `_series_quantil_raw` (séries por quantil),
+`_dezenas_unicas` (força N inteiros únicos na faixa), `_solve_pentadiagonal` (Cholesky em
+banda O(n) usado pela spline — evita o solve denso O(n³)). Tudo em **numpy puro**, sem
+`scipy`/`statsmodels`/`sklearn`.
+
+> Nas séries reais o R² fica próximo de 0: as séries por quantil são quase estacionárias,
+> então todos os métodos convergem para perto da média histórica de cada quantil. São
+> descritivos, não preditivos.
 
 ---
 
@@ -573,7 +618,7 @@ streamlit run dashboard.py
 | ⏳ Atraso (Gaps) | Gap atual por número, atrasados acima da média, estatísticas individuais |
 | 📐 Distribuição | Paridade, histograma de somas, décadas, consecutivos |
 | 🔗 Correlações | Top 30 pares por lift, tabela, trios mais frequentes |
-| 🎲 Gerar Jogos | 4 estratégias, slider de dezenas (min→max por loteria), 5 filtros estatísticos |
+| 🎲 Gerar Jogos | 5 estratégias, slider de dezenas (min→max por loteria), 5 filtros estatísticos |
 | 🗺️ Mapa de Pares | Heatmap 60×60, distribuição de repetições, média móvel |
 | 📅 Sazonalidade | Frequência por mês e dia da semana, números mais sazonais |
 | 🔬 Avançado | Backtest configurável, extrapolação (6 métodos + MAE), qui-quadrado, valor esperado |
@@ -583,12 +628,23 @@ streamlit run dashboard.py
 
 ### Sub-abas de 🔬 Avançado
 
-| Sub-aba | Módulo |
+| Sub-aba | Módulo / chamada |
 | --- | --- |
-| Backtest | `analysis/backtest.py` |
-| Extrapolação | `analysis/extrapolacao.py` |
+| 📈 Backtest de Estratégias | `analysis/backtest.py` |
+| 🔭 Extrapolação por Posição | `extrapolar_proximos` (6 métodos + MAE) |
+| 📊 Extrapolação Polinomial | `extrapolar(..., "polinomial")` |
+| 📏 Mínimos Quadrados (LSQ) | `extrapolar(..., "lsq")` |
+| 🌐 LOWESS / LOESS | `extrapolar(..., "lowess")` |
+| 〰️ Spline Suavizante | `extrapolar(..., "spline")` |
+| 🛡️ Regressão Robusta | `extrapolar(..., "huber")` |
+| 📉 Média Móvel + Linear | `extrapolar(..., "mm_linear")` |
 | 📐 Qualidade Estatística | `analysis/chisquare.py` |
 | 💰 Valor Esperado | `analysis/valor_esperado.py` |
+
+As 6 sub-abas de extrapolação por quantidade de dezenas compartilham os helpers
+`_controles_extrap`, `_mostrar_extrap` e `_render_aba_extrap` (em `dashboard.py`) — cada uma
+deixa o usuário escolher a quantidade de dezenas, a janela de treino e os parâmetros do
+método, e traz uma breve descrição da técnica.
 
 ### Sub-abas de ⚙️ Gerenciar
 
@@ -602,6 +658,21 @@ streamlit run dashboard.py
 
 - **Loteria:** seletor das loterias com dados coletados
 - **Últimos N concursos:** slider para filtrar a janela de análise (afeta todas as abas)
+
+### Identidade visual
+
+Definida no topo de `dashboard.py` (logo após `st.set_page_config`):
+
+- `.streamlit/config.toml` — tema dark do Streamlit (`primaryColor`, fundos, fonte).
+- `LOTERIAS_CORES` — cor de marca por loteria; `COR_LOTERIA` é a cor da loteria ativa
+  (definida após o seletor) e tinge cabeçalho, destaques e linhas-chave dos gráficos.
+- Escalas de cor curadas e reutilizadas: `ESCALA_FREQ` (frequências), `ESCALA_QUENTE`
+  (atraso/atenção), `ESCALA_DIV` (acima/abaixo de referência).
+- Cores fixas de série: `COR_REF`, `COR_HIST`, `COR_AJUSTE`, `COR_ALERTA`.
+- Template Plotly único `"aposta"` (fundo transparente) registrado via `pio.templates.default`
+  e `px.defaults` — todos os gráficos herdam sem configuração por chamada.
+- `_PLOT_CONFIG` oculta a barra de ferramentas do Plotly; CSS leve estiliza os cartões de métrica.
+- `st.logo("assets/logo.svg")` exibe a marca no topo da sidebar.
 
 ---
 
@@ -636,6 +707,8 @@ Chamadas subsequentes na mesma sessão Python retornam em cache.
 | `gerar_multiplos_jogos` | ~110ms |
 | `backtest` (100 concursos) | <100ms |
 | `extrapolar_proximos` (500 sorteios) | ~50ms |
+| `extrapolar` spline/huber/mm (N=20, hist. completo) | <0.2s |
+| `extrapolar` lowess (N=20, hist. completo ~3000) | ~2s |
 | `matriz_como_grade` | ~200ms |
 
 ---

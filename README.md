@@ -17,6 +17,7 @@ Sistema de coleta histórica e análise estatística de loterias da Caixa Econô
 - Qui-quadrado de uniformidade e z-score por número
 - Análise de valor esperado e curva de break-even por jackpot
 - Conferidor de apostas contra o histórico completo
+- Tema visual dark com paleta unificada e cor de marca por loteria
 
 ---
 
@@ -66,7 +67,7 @@ streamlit run dashboard.py
 | ⏳ Atraso (Gaps) | Números atrasados, estatísticas de gap por número |
 | 📐 Distribuição | Paridade, soma, décadas, consecutivos |
 | 🔗 Correlações | Top pares por lift, trios mais frequentes |
-| 🎲 Gerar Jogos | 4 estratégias + 5 filtros estatísticos, slider de dezenas |
+| 🎲 Gerar Jogos | 5 estratégias + 5 filtros estatísticos, slider de dezenas |
 | 🗺️ Mapa de Pares | Heatmap 60×60 de co-ocorrências, repetições entre sorteios |
 | 📅 Sazonalidade | Frequência por mês e dia da semana, números mais sazonais |
 | 🔬 Avançado | Backtest, extrapolação (6 métodos), qui-quadrado, valor esperado |
@@ -96,7 +97,7 @@ Q1 (01-05 / 11-15 / 21-25) │ Q2 (06-10 / 16-20 / 26-30)
 Q3 (31-35 / 41-45 / 51-55) │ Q4 (36-40 / 46-50 / 56-60)
 ```
 
-**Estratégias:** `balanceado` (50% quentes + 25% atrasados + 25% frios) | `quente` | `atrasado` | `aleatorio`
+**Estratégias:** `balanceado` (50% quentes + 25% atrasados + 25% frios) | `quente` | `frio` | `atrasado` | `aleatorio`
 
 ---
 
@@ -132,9 +133,11 @@ O script usa `--apenas-existentes` — só atualiza loterias que já têm dados 
 ```text
 aposta_certa/
 ├── collector/       → api.py, models.py, storage.py
-├── analysis/        → 15 módulos de análise estatística
+├── analysis/        → 14 módulos de análise estatística
 ├── scripts/         → atualizar.sh (cron)
 ├── data/            → loterias.db (SQLite)
+├── assets/          → logo.svg
+├── .streamlit/      → config.toml (tema dark)
 ├── dashboard.py     → Interface Streamlit (11 abas)
 ├── main.py          → CLI de coleta
 └── requirements.txt

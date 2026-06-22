@@ -30,6 +30,8 @@ analysis/    → base.py, frequency.py, gaps.py, distribution.py,
                repeticoes.py, sazonal.py, backtest.py, extrapolacao.py,
                conferidor.py, chisquare.py, valor_esperado.py
 scripts/     → atualizar.sh (cron de atualização automática)
+assets/      → logo.svg (st.logo na sidebar)
+.streamlit/  → config.toml (tema dark)
 dashboard.py → 11 abas Streamlit
 main.py      → CLI (coletar, coletar-todas, status)
 ```
@@ -40,7 +42,29 @@ main.py      → CLI (coletar, coletar-todas, status)
 - Dashboard funcional com 11 abas (inclui Conferidor, Concurso e Gerenciar)
 - `analysis/base.py` usa `lru_cache` — o gerenciador limpa o cache após coleta
 - Gerador aplica 5 filtros estatísticos: soma, paridade, consecutivos, quadrantes, finais
+- Gerador tem 5 estratégias: balanceado, quente, frio, atrasado, aleatorio
 - Gerador suporta escolha de dezenas por jogo (slider min→max por loteria)
+- Avançado tem 6 sub-abas de extrapolação por quantidade de dezenas escolhida
+  (polinomial, LSQ, LOWESS, spline, robusta/Huber, média móvel + linear)
+- Identidade visual no topo de `dashboard.py`: tema dark (`.streamlit/config.toml`),
+  cor de marca por loteria (`LOTERIAS_CORES` → `COR_LOTERIA`), escalas curadas
+  (`ESCALA_FREQ/QUENTE/DIV`), template Plotly único `"aposta"` e logo via `st.logo`
+
+## Extrapolação (analysis/extrapolacao.py)
+
+Dois enfoques:
+
+- **Por posição** — `extrapolar_proximos()`: combina 6 métodos por mediana, fixo no tamanho
+  natural do sorteio (1ª menor, 2ª menor, ...).
+- **Por quantidade de dezenas escolhida** — `extrapolar(loteria, n_dezenas, metodo, ...)`:
+  N pode ser qualquer valor de `LOTERIAS_LIMITES`. Constrói N séries via interpolação por
+  quantis (`series_por_quantil`) e ajusta um modelo por série. Métodos em `METODOS`:
+  `polinomial`, `lsq`, `lowess`, `spline`, `huber`, `mm_linear`. `_dezenas_unicas` garante N
+  inteiros únicos na faixa; `_solve_pentadiagonal` é o solver O(n) da spline. Tudo em numpy
+  puro (sem scipy/sklearn).
+
+No dashboard, cada método tem uma sub-aba em Avançado, montada por `_render_aba_extrap`
+(+ `_controles_extrap`, `_mostrar_extrap`), com descrição da técnica.
 
 ## Filtros do gerador (analysis/generator.py)
 
