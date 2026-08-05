@@ -190,8 +190,18 @@ with st.sidebar:
     total_concursos = contar_concursos(loteria)
     ultimo = ultimo_concurso_salvo(loteria)
 
+    # Sorteios vêm ordenados por concurso, então o último da lista é o mais recente.
+    sorteios_loteria = carregar_sorteios(loteria)
+    data_ultimo = sorteios_loteria[-1]["data"] if sorteios_loteria else None
+
     st.metric("Concursos na base", total_concursos)
-    st.metric("Último concurso", ultimo)
+    st.metric(
+        "Último concurso",
+        ultimo,
+        delta=data_ultimo.strftime("%d/%m/%Y") if data_ultimo else None,
+        delta_color="off",
+        delta_arrow="off",
+    )
 
     st.divider()
     ultimos_n = st.slider(
