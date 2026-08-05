@@ -17,6 +17,7 @@ Sistema de coleta histórica e análise estatística de loterias da Caixa Econô
 - Qui-quadrado de uniformidade e z-score por número
 - Análise de valor esperado e curva de break-even por jackpot
 - Conferidor de apostas contra o histórico completo
+- Teclado numérico próprio (componente Streamlit) para digitar as dezenas a analisar
 - Tema visual dark com paleta unificada e cor de marca por loteria
 
 ---
@@ -32,6 +33,10 @@ pip install -r requirements.txt
 ```
 
 **Dependências principais:** `httpx`, `tqdm`, `streamlit`, `plotly`, `numpy`
+
+> **Streamlit ≥ 1.61 é obrigatório.** O teclado numérico usa a API de componentes
+> `st.components.v2`, que não existe em versões anteriores — com Streamlit antigo o
+> dashboard falha ao iniciar.
 
 ---
 
@@ -98,6 +103,23 @@ Q3 (31-35 / 41-45 / 51-55) │ Q4 (36-40 / 46-50 / 56-60)
 ```
 
 **Estratégias:** `balanceado` (50% quentes + 25% atrasados + 25% frios) | `quente` | `frio` | `atrasado` | `aleatorio`
+
+---
+
+## Teclado de dezenas
+
+Onde o usuário informa dezenas para analisar, a entrada é um **teclado numérico** com
+layout de numpad físico (`0` dupla-largura, Enter alto, `⌫` e `C`), em vez de menu suspenso.
+
+- **Tamanho fixo (268 px)** — idêntico em qualquer coluna onde é montado
+- **Sem rerun ao teclar** — o dígito em digitação vive no componente; só a lista de
+  dezenas escolhidas volta para o Python
+- **Sanitização** — recusa fora de faixa e repetição, respeita o limite de dezenas e
+  descarta seleções que ficaram inválidas ao trocar de loteria (faixas diferentes)
+- **Teclado físico** — dígitos, `Backspace`, `Enter` e `Esc` funcionam quando focado
+
+Usado em: Frequência, Atraso (Gaps), Sazonalidade (mês e dia da semana) e Conferidor.
+Com limite de 1 dezena (Gaps), inserir **substitui** a dezena escolhida.
 
 ---
 

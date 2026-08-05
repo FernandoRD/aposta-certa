@@ -6,7 +6,8 @@ Coleta histórica e análise estatística de loterias da Caixa Econômica Federa
 
 - Python 3.14, venv em `venv/`
 - SQLite em `data/loterias.db`
-- Streamlit + Plotly (dashboard)
+- Streamlit **≥ 1.61** + Plotly (dashboard) — o teclado usa `st.components.v2`,
+  que não existe antes disso; não baixe esse piso em `requirements.txt`
 - NumPy (extrapolação)
 
 ## Comandos essenciais
@@ -50,6 +51,8 @@ main.py      → CLI (coletar, coletar-todas, status)
 - Identidade visual no topo de `dashboard.py`: tema dark (`.streamlit/config.toml`),
   cor de marca por loteria (`LOTERIAS_CORES` → `COR_LOTERIA`), escalas curadas
   (`ESCALA_FREQ/QUENTE/DIV`), template Plotly único `"aposta"` e logo via `st.logo`
+- Entrada de dezenas é o teclado numérico `_teclado_numerico` (componente CCv2), usado
+  em Frequência, Gaps, Sazonalidade (×2) e Conferidor — não há mais dropdown de dezenas
 - Deploy em produção via systemd (`deploy/`): projeto em `/opt/aposta_certa`, roda como
   root, dashboard na porta 80, timer de atualização diário (21h30)
 
@@ -68,6 +71,24 @@ Dois enfoques:
 
 No dashboard, cada método tem uma sub-aba em Avançado, montada por `_render_aba_extrap`
 (+ `_controles_extrap`, `_mostrar_extrap`), com descrição da técnica.
+
+## Teclado de dezenas (dashboard.py)
+
+Componente CCv2 inline `_TECLADO`, registrado **uma vez** no nível de módulo (~linha 675).
+API: `_teclado_numerico(key_prefix, min_num, max_num, qtd_alvo=None, default=None) -> list[int]`.
+
+Regras ao mexer nele:
+
+- O buffer do dígito em digitação fica **no JS** — teclar não pode disparar rerun. Só
+  mudança na lista chama `setStateValue("dezenas", ...)`.
+- `min_num`/`max_num` vêm sempre do histórico. **Lotomania e Super Sete começam em 0** —
+  nunca fixe 1 como mínimo.
+- `_sanitizar_dezenas` roda no que desce e no que sobe; é o que evita dezena inválida
+  chegando na análise ao trocar de loteria. `[]` é escolha legítima, não caia no `default`.
+- Tamanho é fixo em px (`_TECLADO_LARGURA`, ~268 px) e deve ser igual em todos os módulos —
+  não volte a usar `st.columns`/`st.button`, que esticam com o container.
+- `qtd_alvo=1` faz o teclado **substituir** a dezena em vez de bloquear.
+- Colunas que hospedam o teclado precisam de ≥ 268 px (por isso Sazonalidade usa `[2, 1]`).
 
 ## Filtros do gerador (analysis/generator.py)
 

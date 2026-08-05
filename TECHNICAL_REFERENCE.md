@@ -61,9 +61,13 @@ aposta_certa/
 | --- | --- | --- |
 | `httpx` | 0.27 | Cliente HTTP para a API da Caixa |
 | `tqdm` | 4.66 | Barra de progresso na coleta |
-| `streamlit` | 1.35 | Dashboard interativo |
+| `streamlit` | **1.61** | Dashboard interativo + componente do teclado (`st.components.v2`) |
 | `plotly` | 5.22 | Gráficos interativos |
 | `numpy` | 1.26 | Álgebra linear para extrapolação |
+
+> O piso do Streamlit é **1.61**, não 1.35: `_TECLADO` é registrado no nível de módulo
+> em `dashboard.py` via `st.components.v2.component`, e a montagem passa `width` em pixels.
+> Nenhuma das duas APIs existe em versões anteriores — com Streamlit antigo o import falha.
 
 Instalação:
 ```bash
@@ -633,15 +637,15 @@ streamlit run dashboard.py
 
 | Aba | Conteúdo |
 | --- | --- |
-| 📊 Frequência | Ranking de dezenas, evolução por período, tabelas top/bot 10 |
-| ⏳ Atraso (Gaps) | Gap atual por número, atrasados acima da média, estatísticas individuais |
+| 📊 Frequência | Ranking de dezenas, evolução por período (teclado), tabelas top/bot 10 |
+| ⏳ Atraso (Gaps) | Gap atual por número, atrasados acima da média, estatísticas individuais (teclado, seleção única) |
 | 📐 Distribuição | Paridade, histograma de somas, décadas, consecutivos |
 | 🔗 Correlações | Top 30 pares por lift, tabela, trios mais frequentes |
 | 🎲 Gerar Jogos | 5 estratégias, slider de dezenas (min→max por loteria), 5 filtros estatísticos |
 | 🗺️ Mapa de Pares | Heatmap 60×60, distribuição de repetições, média móvel |
-| 📅 Sazonalidade | Frequência por mês e dia da semana, números mais sazonais |
+| 📅 Sazonalidade | Frequência por mês e dia da semana (teclado), números mais sazonais |
 | 🔬 Avançado | Backtest configurável, extrapolação (6 métodos + MAE), qui-quadrado, valor esperado |
-| 🎯 Conferidor | Input de jogo → acertos por concurso histórico, distribuição, tabela filtrável |
+| 🎯 Conferidor | Jogo digitado no teclado → acertos por concurso histórico, distribuição, tabela filtrável |
 | 🔍 Concurso | Análise detalhada de um concurso específico (quentes/frias, repetições, soma, paridade) |
 | ⚙️ Gerenciar | Status de todas as loterias, coleta incremental/completa, limpar dados, console ao vivo |
 
@@ -677,6 +681,95 @@ método, e traz uma breve descrição da técnica.
 
 - **Loteria:** seletor das loterias com dados coletados
 - **Últimos N concursos:** slider para filtrar a janela de análise (afeta todas as abas)
+
+### Teclado de dezenas (componente CCv2)
+
+Entrada de dezenas para análise. Substitui os `st.multiselect`/`st.selectbox` que existiam
+nesses pontos — um dropdown de até 100 opções era ruim de usar, e uma versão feita com
+`st.columns` + `st.button` não atende ao requisito de tamanho fixo (botões nativos esticam
+com o container) nem à resposta imediata (cada tecla causava um rerun).
+
+Componente inline `st.components.v2.component("aposta_teclado_numerico", ...)`, registrado
+**uma vez** no nível de módulo (linha ~675 de `dashboard.py`) — registrar dentro da função
+de montagem re-registraria o nome a cada instância.
+
+```python
+_teclado_numerico(
+    key_prefix: str,          # também é a key do componente
+    min_num: int,
+    max_num: int,
+    qtd_alvo: int | None = None,   # None = seleção livre; 1 = seleção única (substitui)
+    default: list[int] | None = None,
+) -> list[int]                     # dezenas escolhidas, ordenadas e sanitizadas
+```
+
+**Divisão de responsabilidade**
+
+| Camada | Responsabilidade |
+| --- | --- |
+| JS (componente) | Buffer do dígito em digitação, teclas, chips, mensagens de erro |
+| Python | Fonte da verdade da lista de dezenas; sanitiza o que desce e o que sobe |
+
+O buffer nunca chega ao Python: teclar não dispara rerun (~90 ms para dois dígitos, contra
+~1 s por tecla na versão com `st.button`). Só mudanças na lista chamam
+`setStateValue("dezenas", [...])`, o que reroda o script.
+
+**`_sanitizar_dezenas(valores, min_num, max_num, qtd_alvo)`** roda nos dois sentidos —
+mantém apenas inteiros únicos na faixa, ordenados, limitados a `qtd_alvo`. É o que impede
+valor inválido de chegar em `conferir_jogo`/`estatisticas_gap` quando se troca de loteria
+(ex.: dezena 55 selecionada na Mega-Sena some ao passar para a Lotofácil, que vai só até 25).
+`[]` é preservado como escolha legítima (usuário limpou tudo); só cai no `default` quando o
+componente ainda não tem estado nenhum.
+
+**Geometria** — constantes `_TECLADO_TECLA_W/H`, `_TECLADO_GAP`, `_TECLADO_PAD` derivam
+`_TECLADO_LARGURA`, passada como `width=` na montagem. Layout de numpad real via
+`grid-template-areas`: `0` dupla-largura, Enter ocupando duas linhas, `⌫`/`C` como
+modificadoras. Cores por variáveis `--st-*` (acompanha o tema, incluindo dentro do
+shadow root de `isolate_styles=True`).
+
+**Detalhes de implementação**
+
+- Estado por instância num `WeakMap` indexado por `parentElement` — várias instâncias
+  coexistem sem colidir (5 teclados montados na página).
+- Handlers atribuídos por `onclick =` (idempotente entre renders, não acumula listener).
+- `onkeydown` no elemento raiz com `tabindex`, não em `document`: o teclado físico só age
+  no teclado focado, sem conflito entre instâncias.
+- Chips construídos com `createElement` + `replaceChildren`, nunca sobrescrevendo o
+  `innerHTML` da raiz (que carrega o HTML injetado pelo Streamlit).
+
+**Pontos de uso**
+
+| Aba | `key_prefix` | `qtd_alvo` |
+| --- | --- | --- |
+| 📊 Frequência (evolução por período) | `freq_acompanhar` | livre |
+| ⏳ Atraso (Gaps) | `gap_num` | 1 (substitui) |
+| 📅 Sazonalidade (por mês) | `sazonal_mes_nums` | livre |
+| 📅 Sazonalidade (dia da semana) | `sazonal_dia_nums` | livre |
+| 🎯 Conferidor | `conf_dezenas` | tamanho do sorteio |
+
+> Na Sazonalidade as colunas são `[2, 1]` (não `[3, 1]`): com `[3, 1]` a coluna ficaria
+> com ~235 px e cortaria o teclado de 268 px.
+
+**Faixa por loteria — não presuma 1–60**
+
+`min_num`/`max_num` vêm sempre das dezenas presentes no histórico, nunca fixos:
+
+| Loteria | Faixa real | Dezenas por sorteio |
+| --- | --- | --- |
+| `megasena` | 1–60 | 6 |
+| `lotofacil` | 1–25 | 15 |
+| `quina` | 1–80 | 5 |
+| `lotomania` | **0**–99 | 20 |
+| `duplasena` | 1–50 | 6 |
+| `timemania` | 1–80 | 7 |
+| `diadesorte` | 1–31 | 7 |
+| `supersete` | **0**–9 | 7 |
+
+Lotomania e Super Sete começam em **0** — daí o teclado receber `min_num` em vez de assumir 1.
+
+> **Limitação conhecida (Super Sete):** as 7 colunas podem repetir o mesmo dígito (ex.: `3`
+> em duas colunas), mas o teclado exige dezenas distintas. É anterior ao teclado — o
+> `st.multiselect` original tinha a mesma restrição — e o Conferidor não cobre esse caso.
 
 ### Identidade visual
 

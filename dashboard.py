@@ -319,6 +319,426 @@ def _render_aba_extrap(key, titulo, descricao, metodo, param_fn=None):
         st.info("A loteria selecionada mudou — clique em **Extrapolar** novamente.")
 
 
+# ── Teclado numérico (componente CCv2) ────────────────────────────────────────
+# Teclado físico de dezenas, com tamanho fixo em pixels — idêntico em todos os
+# módulos, independente da largura da coluna onde é montado. O buffer de dígitos
+# vive no JS, então as teclas respondem sem rerun do Streamlit; só a lista de
+# dezenas escolhidas volta para o Python (via estado do componente).
+
+_TECLADO_TECLA_W = 56
+_TECLADO_TECLA_H = 46
+_TECLADO_GAP = 6
+_TECLADO_PAD = 12
+# 4 colunas de teclas + gaps + padding + bordas.
+_TECLADO_GRID_W = 4 * _TECLADO_TECLA_W + 3 * _TECLADO_GAP
+_TECLADO_LARGURA = _TECLADO_GRID_W + 2 * _TECLADO_PAD + 6
+
+_TECLADO_HTML = """
+<div class="kb" tabindex="0">
+  <div class="kb-lcd">
+    <span class="kb-display">--</span>
+    <span class="kb-contador"></span>
+  </div>
+  <div class="kb-grid">
+    <button type="button" data-k="7" style="grid-area:k7">7</button>
+    <button type="button" data-k="8" style="grid-area:k8">8</button>
+    <button type="button" data-k="9" style="grid-area:k9">9</button>
+    <button type="button" data-k="bs" class="kb-mod" style="grid-area:kbs"
+            title="Apagar último dígito">&#9003;</button>
+    <button type="button" data-k="4" style="grid-area:k4">4</button>
+    <button type="button" data-k="5" style="grid-area:k5">5</button>
+    <button type="button" data-k="6" style="grid-area:k6">6</button>
+    <button type="button" data-k="c" class="kb-mod" style="grid-area:kc"
+            title="Limpar o dígito em digitação">C</button>
+    <button type="button" data-k="1" style="grid-area:k1">1</button>
+    <button type="button" data-k="2" style="grid-area:k2">2</button>
+    <button type="button" data-k="3" style="grid-area:k3">3</button>
+    <button type="button" data-k="ent" class="kb-ent" style="grid-area:kent"
+            title="Inserir dezena"><span>&#9166;</span><small>inserir</small></button>
+    <button type="button" data-k="0" style="grid-area:k0">0</button>
+  </div>
+  <div class="kb-erro"></div>
+  <div class="kb-chips"></div>
+  <button type="button" data-k="limpar" class="kb-limpar">Limpar tudo</button>
+</div>
+"""
+
+_TECLADO_CSS = """
+.kb {
+  width: %(grid_w)dpx;
+  padding: %(pad)dpx;
+  box-sizing: content-box;
+  background: var(--st-secondary-background-color);
+  border: 1px solid var(--st-border-color);
+  border-radius: 12px;
+  font-family: var(--st-font);
+  outline: none;
+}
+.kb:focus-visible { border-color: var(--st-primary-color); }
+
+.kb-lcd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  height: 38px;
+  margin-bottom: %(gap)dpx;
+  padding: 0 10px;
+  box-sizing: border-box;
+  background: var(--st-code-background-color);
+  border: 1px solid var(--st-border-color);
+  border-radius: 6px;
+  box-shadow: inset 0 2px 4px rgba(0,0,0,.28);
+}
+.kb-display {
+  font-family: var(--st-code-font);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  line-height: 38px;
+  color: var(--st-text-color);
+}
+.kb-contador {
+  font-size: 11px;
+  opacity: .65;
+  color: var(--st-text-color);
+}
+
+.kb-grid {
+  display: grid;
+  grid-template-columns: repeat(4, %(key_w)dpx);
+  grid-auto-rows: %(key_h)dpx;
+  gap: %(gap)dpx;
+  grid-template-areas:
+    "k7 k8 k9 kbs"
+    "k4 k5 k6 kc"
+    "k1 k2 k3 kent"
+    "k0 k0 k0 kent";
+}
+
+.kb-grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-family: var(--st-code-font);
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--st-text-color);
+  cursor: pointer;
+  border: 1px solid var(--st-border-color);
+  border-radius: 7px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.11), rgba(255,255,255,0) 60%%),
+    var(--st-background-color);
+  box-shadow: 0 3px 0 rgba(0,0,0,.34), 0 4px 6px rgba(0,0,0,.22);
+  transition: transform .04s ease, box-shadow .04s ease, filter .12s ease;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.kb-grid button:hover:not(:disabled) { filter: brightness(1.18); }
+.kb-grid button:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 0 0 rgba(0,0,0,.34), 0 1px 2px rgba(0,0,0,.22);
+}
+.kb-grid button:disabled {
+  opacity: .38;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.kb-grid button.kb-mod {
+  font-size: 15px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.07), rgba(255,255,255,0) 60%%),
+    var(--st-secondary-background-color);
+}
+.kb-grid button.kb-ent {
+  color: #fff;
+  border-color: transparent;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.20), rgba(255,255,255,0) 60%%),
+    var(--st-primary-color);
+}
+.kb-grid button.kb-ent span { font-size: 20px; line-height: 1; }
+.kb-grid button.kb-ent small {
+  font-family: var(--st-font);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: .4px;
+  text-transform: uppercase;
+  opacity: .9;
+}
+
+.kb-erro {
+  min-height: 15px;
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--st-red-color);
+}
+
+.kb-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.kb-chips:not(:empty) { margin-top: 2px; }
+.kb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  font-family: var(--st-code-font);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--st-text-color);
+  background: var(--st-background-color);
+  border: 1px solid var(--st-border-color);
+  border-radius: 5px;
+}
+.kb-chip button {
+  padding: 0;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--st-text-color);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  opacity: .6;
+}
+.kb-chip button:hover { opacity: 1; color: var(--st-red-color); }
+
+.kb-limpar {
+  width: 100%%;
+  margin-top: 6px;
+  padding: 4px 0;
+  font-family: var(--st-font);
+  font-size: 11px;
+  color: var(--st-text-color);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid var(--st-border-color);
+  border-radius: 6px;
+}
+.kb-limpar:hover { border-color: var(--st-red-color); color: var(--st-red-color); }
+.kb-limpar[hidden] { display: none; }
+""" % {
+    "grid_w": _TECLADO_GRID_W,
+    "pad": _TECLADO_PAD,
+    "gap": _TECLADO_GAP,
+    "key_w": _TECLADO_TECLA_W,
+    "key_h": _TECLADO_TECLA_H,
+}
+
+_TECLADO_JS = """
+const estados = new WeakMap()
+
+export default function (component) {
+  const { data, parentElement, setStateValue } = component
+
+  const raiz = parentElement.querySelector(".kb")
+  if (!raiz) return
+
+  const minNum = Number(data?.min ?? 1)
+  const maxNum = Number(data?.max ?? 60)
+  const alvo = data?.alvo == null ? null : Number(data.alvo)
+  const maxDigitos = String(maxNum).length
+
+  // O Python é a fonte da verdade da lista; o buffer é local do componente.
+  let sel = Array.isArray(data?.dezenas) ? data.dezenas.map(Number) : []
+
+  let estado = estados.get(parentElement)
+  if (!estado) {
+    estado = { buffer: "", erro: "" }
+    estados.set(parentElement, estado)
+  }
+
+  const display = raiz.querySelector(".kb-display")
+  const contador = raiz.querySelector(".kb-contador")
+  const erroEl = raiz.querySelector(".kb-erro")
+  const chipsEl = raiz.querySelector(".kb-chips")
+  const limparEl = raiz.querySelector(".kb-limpar")
+
+  const pad = (n) => String(n).padStart(2, "0")
+  // Com alvo 1 o teclado troca a dezena escolhida em vez de bloquear.
+  const bloqueado = () => alvo != null && alvo > 1 && sel.length >= alvo
+
+  function publicar() {
+    setStateValue("dezenas", sel.slice())
+  }
+
+  function desenhar() {
+    display.textContent = estado.buffer === "" ? "--" : estado.buffer
+    contador.textContent =
+      alvo == null
+        ? sel.length + " escolhida(s)"
+        : sel.length + " de " + alvo
+    erroEl.textContent = estado.erro
+
+    raiz.querySelectorAll(".kb-grid button").forEach((b) => {
+      const k = b.dataset.k
+      const eDigito = /^[0-9]$/.test(k)
+      b.disabled = bloqueado() && (eDigito || k === "ent")
+    })
+
+    chipsEl.replaceChildren()
+    sel.forEach((n) => {
+      const chip = document.createElement("span")
+      chip.className = "kb-chip"
+      chip.append(document.createTextNode(pad(n)))
+      const x = document.createElement("button")
+      x.type = "button"
+      x.textContent = "\\u2715"
+      x.title = "Remover " + pad(n)
+      x.onclick = () => {
+        sel = sel.filter((v) => v !== n)
+        estado.erro = ""
+        desenhar()
+        publicar()
+      }
+      chip.append(x)
+      chipsEl.append(chip)
+    })
+    limparEl.hidden = sel.length === 0
+  }
+
+  function digitar(d) {
+    if (bloqueado()) return
+    if (estado.buffer.length >= maxDigitos) return
+    estado.buffer += d
+    estado.erro = ""
+    desenhar()
+  }
+
+  function inserir() {
+    const buf = estado.buffer
+    estado.buffer = ""
+    if (buf === "") {
+      estado.erro = ""
+      desenhar()
+      return
+    }
+    const n = parseInt(buf, 10)
+    if (Number.isNaN(n) || n < minNum || n > maxNum) {
+      estado.erro = "Digite um número entre " + minNum + " e " + maxNum + "."
+      desenhar()
+      return
+    }
+    if (sel.includes(n)) {
+      estado.erro = pad(n) + " já foi selecionado."
+      desenhar()
+      return
+    }
+    if (alvo === 1) {
+      sel = [n]           // seleção única: substitui
+    } else if (bloqueado()) {
+      estado.erro = "Você já selecionou " + alvo + " dezenas."
+      desenhar()
+      return
+    } else {
+      sel = sel.concat(n).sort((a, b) => a - b)
+    }
+    estado.erro = ""
+    desenhar()
+    publicar()
+  }
+
+  raiz.querySelectorAll(".kb-grid button").forEach((b) => {
+    const k = b.dataset.k
+    b.onclick = () => {
+      if (/^[0-9]$/.test(k)) digitar(k)
+      else if (k === "bs") { estado.buffer = estado.buffer.slice(0, -1); estado.erro = ""; desenhar() }
+      else if (k === "c") { estado.buffer = ""; estado.erro = ""; desenhar() }
+      else if (k === "ent") inserir()
+    }
+  })
+
+  limparEl.onclick = () => {
+    sel = []
+    estado.buffer = ""
+    estado.erro = ""
+    desenhar()
+    publicar()
+  }
+
+  // Teclado físico: só age quando este teclado está focado, para não haver
+  // conflito entre as várias instâncias montadas na mesma página.
+  raiz.onkeydown = (e) => {
+    if (/^[0-9]$/.test(e.key)) { digitar(e.key); e.preventDefault() }
+    else if (e.key === "Backspace") { estado.buffer = estado.buffer.slice(0, -1); estado.erro = ""; desenhar(); e.preventDefault() }
+    else if (e.key === "Enter") { inserir(); e.preventDefault() }
+    else if (e.key === "Escape" || e.key === "Delete") { estado.buffer = ""; estado.erro = ""; desenhar(); e.preventDefault() }
+  }
+
+  desenhar()
+
+  return () => { estados.delete(parentElement) }
+}
+"""
+
+_TECLADO = st.components.v2.component(
+    "aposta_teclado_numerico",
+    html=_TECLADO_HTML,
+    css=_TECLADO_CSS,
+    js=_TECLADO_JS,
+)
+
+
+def _sanitizar_dezenas(
+    valores, min_num: int, max_num: int, qtd_alvo: int | None
+) -> list[int]:
+    """Mantém só inteiros únicos dentro da faixa, ordenados e limitados a `qtd_alvo`.
+    Roda também no que volta do componente — a análise nunca recebe valor inválido
+    (ex.: seleção antiga que sobrou ao trocar de loteria)."""
+    limpo: list[int] = []
+    for v in valores or []:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if min_num <= n <= max_num and n not in limpo:
+            limpo.append(n)
+    limpo.sort()
+    if qtd_alvo is not None:
+        limpo = limpo[:qtd_alvo]
+    return limpo
+
+
+def _teclado_numerico(
+    key_prefix: str,
+    min_num: int,
+    max_num: int,
+    qtd_alvo: int | None = None,
+    default: list[int] | None = None,
+) -> list[int]:
+    """Monta o teclado de dezenas e devolve as dezenas escolhidas, já sanitizadas.
+
+    `qtd_alvo=None` é seleção livre; `qtd_alvo=1` faz o teclado substituir a dezena
+    a cada inserção (seleção única)."""
+    estado = st.session_state.get(key_prefix)
+    if estado is None:
+        guardadas = None
+    elif isinstance(estado, dict):
+        guardadas = estado.get("dezenas")
+    else:
+        guardadas = getattr(estado, "dezenas", None)
+
+    # `[]` é escolha legítima do usuário (limpou tudo) — só cai no default se
+    # o componente ainda não tem estado nenhum.
+    if guardadas is None:
+        guardadas = list(default) if default else []
+
+    atual = _sanitizar_dezenas(guardadas, min_num, max_num, qtd_alvo)
+
+    res = _TECLADO(
+        key=key_prefix,
+        data={"min": min_num, "max": max_num, "alvo": qtd_alvo, "dezenas": atual},
+        width=_TECLADO_LARGURA,
+        on_dezenas_change=lambda: None,
+    )
+
+    devolvidas = getattr(res, "dezenas", None)
+    if devolvidas is None:
+        devolvidas = atual
+    return _sanitizar_dezenas(devolvidas, min_num, max_num, qtd_alvo)
+
+
 # ── Cabeçalho principal ───────────────────────────────────────────────────────
 
 st.markdown(
@@ -394,11 +814,13 @@ with tab_freq:
     todos_nums = sorted({n for s in carregar_sorteios(loteria) for n in s["dezenas"]})
     periodo_labels = list(periodos.keys())
 
-    num_selecionados = st.multiselect(
-        "Selecione números para acompanhar",
-        options=todos_nums,
+    st.caption(
+        "Digite números para acompanhar a frequência deles ao longo do tempo. "
+        "Útil para ver se um número 'esfriou' em períodos recentes."
+    )
+    num_selecionados = _teclado_numerico(
+        "freq_acompanhar", min(todos_nums), max(todos_nums),
         default=sorted(df.nlargest(5, "contagem")["numero"].tolist()),
-        help="Compara a frequência dos números selecionados ao longo do tempo. Útil para ver se um número 'esfriou' em períodos recentes.",
     )
 
     if num_selecionados:
@@ -448,19 +870,22 @@ with tab_gaps:
 
     with col2:
         st.subheader("Estatísticas de gap por número")
-        num_sel = st.selectbox(
-            "Número",
-            options=sorted(df_gaps["numero"].tolist()),
-            key="gap_num",
-            help="Exibe o histórico completo de intervalos entre aparições deste número.",
+        st.caption("Digite um número para ver o histórico completo de intervalos entre aparições.")
+        nums_gap = sorted(df_gaps["numero"].tolist())
+        gap_sel = _teclado_numerico(
+            "gap_num", min(nums_gap), max(nums_gap),
+            qtd_alvo=1, default=[nums_gap[0]],
         )
-        stats = estatisticas_gap(loteria, num_sel)
-        if stats:
-            st.metric("Gap médio", f"{stats['gap_medio']:.1f} concursos")
-            st.metric("Gap mínimo", stats["gap_min"])
-            st.metric("Gap máximo", stats["gap_max"])
-            st.metric("Desvio padrão", f"{stats['desvio_padrao']:.1f}")
-            st.metric("Total de aparições", stats["total_aparicoes"])
+        if gap_sel:
+            stats = estatisticas_gap(loteria, gap_sel[0])
+            if stats:
+                st.metric("Gap médio", f"{stats['gap_medio']:.1f} concursos")
+                st.metric("Gap mínimo", stats["gap_min"])
+                st.metric("Gap máximo", stats["gap_max"])
+                st.metric("Desvio padrão", f"{stats['desvio_padrao']:.1f}")
+                st.metric("Total de aparições", stats["total_aparicoes"])
+        else:
+            st.info("Digite um número para ver as estatísticas.")
 
 # ── Tab 3: Distribuição ───────────────────────────────────────────────────────
 
@@ -765,14 +1190,13 @@ with tab_sazonal:
 
     # --- Por mês ---
     st.subheader("Frequência por Mês")
-    col1, col2 = st.columns([3, 1])
+    col1, col2 = st.columns([2, 1])
 
     with col2:
-        nums_selecionados_mes = st.multiselect(
-            "Números para comparar",
-            options=todos_nums_saz,
+        st.caption("Digite números para comparar")
+        nums_selecionados_mes = _teclado_numerico(
+            "sazonal_mes_nums", min(todos_nums_saz), max(todos_nums_saz),
             default=sorted(todos_nums_saz)[:5],
-            key="sazonal_mes_nums",
         )
 
     with col1:
@@ -803,14 +1227,13 @@ with tab_sazonal:
 
     # --- Por dia da semana ---
     st.subheader("Frequência por Dia da Semana")
-    col1, col2 = st.columns([3, 1])
+    col1, col2 = st.columns([2, 1])
 
     with col2:
-        nums_selecionados_dia = st.multiselect(
-            "Números para comparar",
-            options=todos_nums_saz,
+        st.caption("Digite números para comparar")
+        nums_selecionados_dia = _teclado_numerico(
+            "sazonal_dia_nums", min(todos_nums_saz), max(todos_nums_saz),
             default=sorted(todos_nums_saz)[:5],
-            key="sazonal_dia_nums",
         )
 
     with col1:
@@ -1495,18 +1918,14 @@ with tab_conf:
     sorteios_ref = carregar_sorteios(loteria)
     tamanho_conf = len(sorteios_ref[0]["dezenas"]) if sorteios_ref else 6
     todos_nums_conf = sorted({n for s in sorteios_ref for n in s["dezenas"]})
+    min_num = min(todos_nums_conf) if todos_nums_conf else 1
     max_num = max(todos_nums_conf) if todos_nums_conf else 60
 
     col1, col2 = st.columns([3, 1])
 
     with col1:
-        dezenas_input = st.multiselect(
-            f"Selecione {tamanho_conf} dezenas do seu jogo",
-            options=todos_nums_conf,
-            max_selections=tamanho_conf,
-            key="conf_dezenas",
-            help="Digite ou clique nos números do seu jogo. O conferidor vai comparar esse jogo com cada sorteio histórico e mostrar quantos acertos você teria obtido.",
-        )
+        st.markdown(f"**Digite {tamanho_conf} dezenas do seu jogo**")
+        dezenas_input = _teclado_numerico("conf_dezenas", min_num, max_num, qtd_alvo=tamanho_conf)
 
     with col2:
         conf_ultimos_n = st.number_input(
