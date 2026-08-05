@@ -1,5 +1,6 @@
 import time
 import httpx
+from datetime import date
 from typing import Optional
 from .models import Sorteio, parse_sorteio
 
@@ -78,3 +79,44 @@ def make_client() -> httpx.Client:
             "Referer": "https://loterias.caixa.gov.br/",
         }
     )
+
+
+def info_proximo_concurso(
+    loteria: str, client: Optional[httpx.Client] = None, timeout: float = 6.0
+) -> Optional[dict]:
+    """Número, data e prêmio estimado do próximo concurso, lidos do último publicado.
+
+    São dados voltados para o futuro: mudam a cada sorteio e não ficam no banco,
+    por isso vêm da API no momento de exibir. Devolve `None` se a API não responder.
+
+    Ao contrário de `_get`, faz **uma única tentativa** com timeout curto — é chamada
+    durante a renderização do dashboard, e o retry exponencial de `_get` poderia
+    travar a página por dezenas de segundos se a Caixa estivesse lenta.
+    """
+    proprio = client is None
+    c = client or make_client()
+    try:
+        resp = c.get(f"{BASE_URL}/{loteria}/", timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception:
+        return None
+    finally:
+        if proprio:
+            c.close()
+
+    if not data:
+        return None
+
+    try:
+        dia, mes, ano = (data.get("dataProximoConcurso") or "").split("/")
+        data_proximo = date(int(ano), int(mes), int(dia))
+    except ValueError:
+        data_proximo = None
+
+    return {
+        "concurso": int(data.get("numeroConcursoProximo") or 0) or None,
+        "data": data_proximo,
+        "valor_estimado": float(data.get("valorEstimadoProximoConcurso") or 0) or None,
+        "valor_acumulado": float(data.get("valorAcumuladoProximoConcurso") or 0) or None,
+    }

@@ -11,6 +11,7 @@ import plotly.io as pio
 import pandas as pd
 
 from collector.storage import contar_concursos, ultimo_concurso_salvo, limpar_loteria
+from collector.api import info_proximo_concurso
 from collector.models import LOTERIAS, LOTERIAS_LIMITES
 from analysis.base import carregar_sorteios, _carregar_sorteios_cached
 from analysis.frequency import ranking_dezenas, frequencia_por_periodo
@@ -165,6 +166,30 @@ def _run_cmd(cmd: list[str]) -> None:
 def _collecting() -> bool:
     return bool(_bg["collecting"])
 
+# ── Próximo concurso (dado ao vivo da API) ────────────────────────────────────
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _proximo_concurso(loteria: str) -> dict | None:
+    """Prêmio estimado do próximo concurso. Vem da API, não do banco — o valor muda
+    a cada sorteio, independente de quando foi a última coleta.
+
+    Falha em silêncio (sem rede / API fora): a métrica só não aparece, o dashboard
+    continua funcionando normalmente com os dados locais."""
+    try:
+        return info_proximo_concurso(loteria)
+    except Exception:
+        return None
+
+
+def _fmt_premio(valor: float) -> str:
+    """R$ 150,0 mi / R$ 300 mil — os prêmios vão de centenas de milhares a centenas
+    de milhões, então a escala é escolhida pelo tamanho do valor."""
+    if valor >= 1e6:
+        return f"R$ {valor / 1e6:.1f} mi".replace(".", ",")
+    return f"R$ {valor / 1e3:,.0f} mil".replace(",", ".")
+
+
 # ── Sidebar ──────────────────────────────────────────────────────────────────
 
 with st.sidebar:
@@ -202,6 +227,23 @@ with st.sidebar:
         delta_color="off",
         delta_arrow="off",
     )
+
+    prox = _proximo_concurso(loteria)
+    if prox and prox["valor_estimado"]:
+        legenda = []
+        if prox["concurso"]:
+            legenda.append(f"Concurso {prox['concurso']}")
+        if prox["data"]:
+            legenda.append(prox["data"].strftime("%d/%m/%Y"))
+        st.metric(
+            "Prêmio estimado do próximo",
+            _fmt_premio(prox["valor_estimado"]),
+            delta=" · ".join(legenda) or None,
+            delta_color="off",
+            delta_arrow="off",
+            help="Estimativa oficial da Caixa para o próximo sorteio, consultada na API "
+                 "em tempo real — não depende da última coleta do banco.",
+        )
 
     st.divider()
     ultimos_n = st.slider(

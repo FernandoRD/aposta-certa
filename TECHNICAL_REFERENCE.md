@@ -94,6 +94,54 @@ Base URL: https://servicebus2.caixa.gov.br/portaldeloterias/api
 Retorna 404 para concursos inexistentes. A API não tem autenticação mas exige
 `Origin: https://loterias.caixa.gov.br` no header para evitar bloqueio.
 
+### Campos do próximo concurso (não persistidos)
+
+`GET /{loteria}/` traz também dados **voltados para o futuro**, referentes ao concurso
+que ainda vai acontecer:
+
+| Campo da API | Significado | Vai para o banco? |
+| --- | --- | --- |
+| `valorAcumuladoProximoConcurso` | Valor **acumulado** para o próximo concurso | Sim → `valor_acumulado` |
+| `valorEstimadoProximoConcurso` | **Prêmio estimado** do próximo concurso | Não |
+| `numeroConcursoProximo` | Número do próximo concurso | Não |
+| `dataProximoConcurso` | Data do próximo concurso | Não |
+
+Atenção à diferença: `valor_acumulado` (persistido) é o acumulado, **não** o prêmio
+estimado — são valores distintos no mesmo payload (ex.: Mega-Sena 3040 tinha acumulado
+R$ 133,2 mi e estimativa R$ 150,0 mi).
+
+Os três últimos campos não são guardados de propósito: mudam a cada sorteio,
+independentemente de quando foi a última coleta. Persistir a estimativa faria a interface
+exibir um número velho sempre que o banco estivesse atrasado. Por isso são lidos ao vivo
+por `info_proximo_concurso` (ver abaixo).
+
+### `collector/api.py` — `info_proximo_concurso`
+
+```python
+from collector.api import info_proximo_concurso
+
+info = info_proximo_concurso("megasena")
+# {"concurso": 3041, "data": date(2026, 8, 6),
+#  "valor_estimado": 150000000.0, "valor_acumulado": 133232979.58}
+# → None se a API não responder
+```
+
+```python
+info_proximo_concurso(
+    loteria: str,
+    client: Optional[httpx.Client] = None,
+    timeout: float = 6.0,
+) -> Optional[dict]
+```
+
+**Não usa o `_get` do módulo, de propósito.** `_get` faz 3 tentativas com backoff
+exponencial (`2 ** attempt`) e `timeout=15` — no pior caso, dezenas de segundos. Como esta
+função é chamada durante a renderização do dashboard, isso travaria a página inteira se a
+Caixa estivesse lenta. Aqui é **uma única tentativa** com timeout curto, e qualquer exceção
+devolve `None`.
+
+Se `client` não for passado, a função cria e fecha o seu próprio (`make_client()`).
+
 ### Loterias suportadas
 
 | Chave | Nome | Mín dezenas | Máx dezenas | Total (Jun/2026) |
@@ -682,6 +730,33 @@ método, e traz uma breve descrição da técnica.
 - **Loteria:** seletor das loterias com dados coletados
 - **Últimos N concursos:** slider para filtrar a janela de análise (afeta todas as abas)
 
+Métricas exibidas:
+
+| Métrica | Valor | Origem |
+| --- | --- | --- |
+| Concursos na base | contagem | `contar_concursos` (SQL) |
+| Último concurso | número + **data** no `delta` | `ultimo_concurso_salvo` + `carregar_sorteios(...)[-1]["data"]` |
+| Prêmio estimado do próximo | valor + concurso/data no `delta` | `info_proximo_concurso` (**API ao vivo**) |
+
+As duas últimas usam `delta` do `st.metric` com `delta_color="off"` e `delta_arrow="off"`:
+o `delta` serve de linha secundária cinza, sem a seta e a cor de variação que apareceriam
+por padrão e não fariam sentido para uma data ou um número de concurso.
+
+**Prêmio do próximo concurso** — `_proximo_concurso(loteria)` em `dashboard.py` envolve
+`info_proximo_concurso` com `@st.cache_data(ttl=1800, show_spinner=False)`: uma consulta a
+cada 30 min por loteria. Envolve tudo em `try/except` devolvendo `None`, e a métrica só é
+renderizada se houver valor — **sem rede ou com a API fora, ela desaparece e o resto do
+dashboard segue normal**. É o único ponto do dashboard que depende de rede em tempo de
+renderização; ver a justificativa do timeout curto em `info_proximo_concurso`.
+
+`_fmt_premio(valor)` escolhe a escala porque os prêmios variam muito entre loterias
+(Dia de Sorte ~R$ 300 mil, Mega-Sena ~R$ 150 mi):
+
+| Faixa | Formato | Exemplo |
+| --- | --- | --- |
+| `≥ 1e6` | `R$ X,Y mi` | `R$ 150,0 mi` |
+| `< 1e6` | `R$ N mil` | `R$ 300 mil` |
+
 ### Teclado de dezenas (componente CCv2)
 
 Entrada de dezenas para análise. Substitui os `st.multiselect`/`st.selectbox` que existiam
@@ -822,6 +897,12 @@ Chamadas subsequentes na mesma sessão Python retornam em cache.
 | `extrapolar` spline/huber/mm (N=20, hist. completo) | <0.2s |
 | `extrapolar` lowess (N=20, hist. completo ~3000) | ~2s |
 | `matriz_como_grade` | ~200ms |
+| `info_proximo_concurso` (rede, 1ª vez) | ~0.3–1s (teto de 6s) |
+| `_proximo_concurso` (cache, ttl 30 min) | <1ms |
+
+O cache do `_proximo_concurso` é `st.cache_data(ttl=1800)`, não `lru_cache`: precisa expirar
+para a estimativa acompanhar os sorteios novos. É a única chamada de rede em tempo de
+renderização — em caso de falha devolve `None` em vez de propagar a exceção.
 
 ---
 
@@ -830,29 +911,37 @@ Chamadas subsequentes na mesma sessão Python retornam em cache.
 ```text
 API Caixa (HTTPS)
     │
-    ▼
-collector/api.py          ← parse_sorteio() → Sorteio dataclass
-    │
-    ▼
-collector/storage.py      ← salvar_sorteio() → SQLite
-    │
-    ▼
-analysis/base.py          ← carregar_sorteios() + lru_cache
-    │
-    ├── frequency.py
-    ├── gaps.py
-    ├── distribution.py   ← paridade, soma, consecutivos, quadrantes, finais
-    ├── correlation.py
-    ├── heatmap.py
-    ├── repeticoes.py
-    ├── sazonal.py
-    ├── backtest.py
-    ├── extrapolacao.py
-    ├── conferidor.py
-    ├── chisquare.py
-    ├── valor_esperado.py
-    └── generator.py      ← 5 filtros estatísticos
-            │
-            ▼
-        dashboard.py      ← Streamlit + Plotly (11 abas)
+    ├─────────────────────────────────────────────┐
+    │                                             │  histórico (coleta)
+    │  próximo concurso (ao vivo)                 ▼
+    │                                    collector/api.py    ← parse_sorteio() → Sorteio
+    │                                             │
+    │                                             ▼
+    │                                    collector/storage.py ← salvar_sorteio() → SQLite
+    │                                             │
+    │                                             ▼
+    │                                    analysis/base.py     ← carregar_sorteios() + lru_cache
+    │                                             │
+    │                                             ├── frequency.py
+    │                                             ├── gaps.py
+    │                                             ├── distribution.py  ← paridade, soma, consecutivos,
+    │                                             │                       quadrantes, finais
+    │                                             ├── correlation.py
+    │                                             ├── heatmap.py
+    │                                             ├── repeticoes.py
+    │                                             ├── sazonal.py
+    │                                             ├── backtest.py
+    │                                             ├── extrapolacao.py
+    │                                             ├── conferidor.py
+    │                                             ├── chisquare.py
+    │                                             ├── valor_esperado.py
+    │                                             └── generator.py     ← 5 filtros estatísticos
+    │                                                      │
+    ▼                                                      ▼
+info_proximo_concurso() ──────────────────────────►  dashboard.py   ← Streamlit + Plotly (11 abas)
+  (st.cache_data ttl 30min, não passa pelo banco)
 ```
+
+Duas entradas de dados independentes: o **histórico** vem do SQLite (coletado pela CLI) e
+alimenta todas as análises; o **prêmio do próximo concurso** vem direto da API para a
+sidebar, sem tocar no banco. Por isso a estimativa fica correta mesmo com o banco atrasado.
