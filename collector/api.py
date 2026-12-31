@@ -2,12 +2,17 @@ import time
 import httpx
 from datetime import date
 from typing import Optional
-from .models import Sorteio, parse_sorteio
+from .models import LOTERIAS, Sorteio, parse_sorteio
 
 BASE_URL = "https://servicebus2.caixa.gov.br/portaldeloterias/api"
 
 # Intervalo entre requisições para não sobrecarregar o servidor
 REQUEST_DELAY = 0.3
+
+
+def _validar_loteria(loteria: str) -> None:
+    if not isinstance(loteria, str) or loteria not in LOTERIAS:
+        raise ValueError(f"Loteria inválida: {loteria!r}")
 
 
 def _get(client: httpx.Client, url: str, retries: int = 3) -> Optional[dict]:
@@ -18,11 +23,7 @@ def _get(client: httpx.Client, url: str, retries: int = 3) -> Optional[dict]:
                 return None
             response.raise_for_status()
             return response.json()
-        except httpx.HTTPStatusError as e:
-            if attempt == retries - 1:
-                raise
-            time.sleep(2 ** attempt)
-        except (httpx.RequestError, Exception) as e:
+        except (httpx.HTTPStatusError, httpx.RequestError):
             if attempt == retries - 1:
                 raise
             time.sleep(2 ** attempt)
@@ -30,6 +31,9 @@ def _get(client: httpx.Client, url: str, retries: int = 3) -> Optional[dict]:
 
 
 def buscar_concurso(loteria: str, concurso: int, client: httpx.Client) -> Optional[Sorteio]:
+    _validar_loteria(loteria)
+    if isinstance(concurso, bool) or not isinstance(concurso, int) or concurso < 1:
+        raise ValueError(f"Número de concurso inválido: {concurso!r} (deve ser >= 1)")
     url = f"{BASE_URL}/{loteria}/{concurso}"
     data = _get(client, url)
     if data is None:
@@ -38,6 +42,7 @@ def buscar_concurso(loteria: str, concurso: int, client: httpx.Client) -> Option
 
 
 def buscar_ultimo_concurso(loteria: str, client: httpx.Client) -> Optional[Sorteio]:
+    _validar_loteria(loteria)
     url = f"{BASE_URL}/{loteria}/"
     data = _get(client, url)
     if data is None:
@@ -93,6 +98,7 @@ def info_proximo_concurso(
     durante a renderização do dashboard, e o retry exponencial de `_get` poderia
     travar a página por dezenas de segundos se a Caixa estivesse lenta.
     """
+    _validar_loteria(loteria)
     proprio = client is None
     c = client or make_client()
     try:

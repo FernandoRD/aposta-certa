@@ -1,8 +1,10 @@
+import logging
 import sqlite3
 from pathlib import Path
 from typing import Optional
 from .models import Sorteio
 
+logger = logging.getLogger(__name__)
 DB_PATH = Path(__file__).parent.parent / "data" / "loterias.db"
 
 
@@ -85,7 +87,10 @@ def salvar_sorteios(sorteios: list[Sorteio], db_path: Path = DB_PATH) -> int:
                 ))
                 saved += 1
             except sqlite3.Error:
-                pass
+                logger.exception(
+                    "Erro ao salvar sorteio %s #%s", sorteio.loteria, sorteio.concurso
+                )
+                raise
     return saved
 
 

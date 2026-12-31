@@ -7,4 +7,14 @@ textColor = "#e6e9ef"
 font = "sans serif"
 
 [server]
-runOnSave = true
+address = "127.0.0.1"
+headless = true
+runOnSave = false
+enableCORS = true
+enableXsrfProtection = true
+
+[client]
+showErrorDetails = "none"
+
+[browser]
+gatherUsageStats = false

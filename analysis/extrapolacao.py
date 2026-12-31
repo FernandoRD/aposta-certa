@@ -9,14 +9,27 @@ estatísticos na série, não causalidade. Valores resultantes são indicativos.
 import numpy as np
 from .base import carregar_sorteios
 
+MAX_LOWESS_N = 1000
+
+
+def _validar_inteiro_positivo(valor: int, nome: str) -> None:
+    if isinstance(valor, bool) or not isinstance(valor, int) or valor < 1:
+        raise ValueError(f"{nome} inválido: {valor!r} (deve ser inteiro >= 1)")
+
+
+def _validar_ultimos_n(ultimos_n: int | None) -> None:
+    if ultimos_n is not None:
+        _validar_inteiro_positivo(ultimos_n, "ultimos_n")
+
 
 def series_por_posicao(loteria: str, ultimos_n: int = None) -> list[np.ndarray]:
     """
     Retorna lista de arrays, um por posição.
     serie[0] = sequência da 1ª menor dezena de cada sorteio.
     """
+    _validar_ultimos_n(ultimos_n)
     sorteios = carregar_sorteios(loteria)
-    if ultimos_n:
+    if ultimos_n is not None:
         sorteios = sorteios[-ultimos_n:]
     tamanho = len(sorteios[0]["dezenas"])
     series = [[] for _ in range(tamanho)]
@@ -138,6 +151,9 @@ def validar_extrapolacao(
     testa nos `ultimos_n_teste` seguintes.
     Retorna erro médio absoluto (MAE) por posição e método.
     """
+    _validar_inteiro_positivo(ultimos_n_treino, "ultimos_n_treino")
+    _validar_inteiro_positivo(ultimos_n_teste, "ultimos_n_teste")
+
     sorteios = carregar_sorteios(loteria)
     if len(sorteios) < ultimos_n_treino + ultimos_n_teste:
         return {}
@@ -198,8 +214,10 @@ def series_por_quantil(
     por posição. Quando `n_dezenas` == tamanho do sorteio, recupera exatamente as
     séries por posição (1ª menor, 2ª menor, ...).
     """
+    _validar_inteiro_positivo(n_dezenas, "n_dezenas")
+    _validar_ultimos_n(ultimos_n)
     sorteios = carregar_sorteios(loteria)
-    if ultimos_n:
+    if ultimos_n is not None:
         sorteios = sorteios[-ultimos_n:]
     return _series_quantil_raw(sorteios, n_dezenas)
 
@@ -270,7 +288,14 @@ def _fit_lsq(y: np.ndarray, grau: int = 1):
 def _fit_lowess(y: np.ndarray, frac: float = 0.3):
     """LOWESS/LOESS — regressão local ponderada com pesos tricúbicos.
     Para cada ponto ajusta uma reta usando apenas os `frac` vizinhos mais próximos.
-    Como x já é ordenado (0..n-1), a vizinhança é uma janela contígua (O(n·span))."""
+    Como x já é ordenado (0..n-1), a vizinhança é uma janela contígua (O(n·span)).
+    Limita a janela aos últimos `MAX_LOWESS_N` pontos para evitar custo quadrático."""
+    if not (0 < frac <= 1):
+        raise ValueError(f"frac inválido: {frac!r} (deve estar em (0, 1])")
+    if len(y) == 0:
+        raise ValueError("Série vazia para LOWESS")
+    if len(y) > MAX_LOWESS_N:
+        y = y[-MAX_LOWESS_N:]
     n = len(y)
     x = np.arange(n, dtype=float)
     span = max(2, min(n, int(round(frac * n))))
@@ -417,6 +442,8 @@ def extrapolar(
     """
     if metodo not in METODOS:
         raise ValueError(f"método desconhecido: {metodo!r} (use {sorted(METODOS)})")
+    _validar_inteiro_positivo(n_dezenas, "n_dezenas")
+    _validar_ultimos_n(ultimos_n)
     fit = METODOS[metodo]
 
     series = series_por_quantil(loteria, n_dezenas, ultimos_n)
@@ -428,17 +455,18 @@ def extrapolar(
     for pos, serie in enumerate(series):
         proximo, ajuste, extras = fit(serie, **params)
         ajuste = np.asarray(ajuste, dtype=float)
-        ss_res = float(np.sum((serie - ajuste) ** 2))
-        ss_tot = float(np.sum((serie - serie.mean()) ** 2))
+        serie_fit = serie[-len(ajuste):] if len(ajuste) < len(serie) else serie
+        ss_res = float(np.sum((serie_fit - ajuste) ** 2))
+        ss_tot = float(np.sum((serie_fit - serie_fit.mean()) ** 2))
         r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
         posicoes.append({
             "posicao": pos + 1,
-            "serie": serie.tolist(),
+            "serie": serie_fit.tolist(),
             "ajuste": [round(float(a), 2) for a in ajuste],
             "extrapolado": round(float(proximo), 2),
             "r2": round(r2, 3),
-            "media_historica": round(float(np.mean(serie)), 2),
-            "desvio_historico": round(float(np.std(serie)), 2),
+            "media_historica": round(float(np.mean(serie_fit)), 2),
+            "desvio_historico": round(float(np.std(serie_fit)), 2),
             **extras,
         })
         extrapolados.append(float(proximo))
@@ -451,7 +479,7 @@ def extrapolar(
         "params": params,
         "n_min": n_min,
         "n_max": n_max,
-        "n_treino": len(series[0]) if series else 0,
+        "n_treino": len(posicoes[0]["serie"]) if posicoes else 0,
     }
 
 

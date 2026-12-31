@@ -10,6 +10,7 @@ Type=oneshot
 WorkingDirectory=/opt/aposta_certa
 # --apenas-existentes: so atualiza loterias que ja tem dados na base.
 ExecStart=/opt/aposta_certa/venv/bin/python main.py coletar-todas --apenas-existentes
+TimeoutStartSec=30min
 
 # Endurecimento basico
 NoNewPrivileges=true
@@ -17,3 +18,10 @@ PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
 ReadWritePaths=/opt/aposta_certa/data
+UMask=0027
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

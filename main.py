@@ -15,6 +15,22 @@ def cmd_coletar(args):
         print(f"Loteria inválida. Opções: {', '.join(LOTERIAS.keys())}")
         sys.exit(1)
 
+    if args.inicio is not None and args.inicio < 1:
+        print(f"Valor inválido para --inicio: {args.inicio} (deve ser >= 1).", file=sys.stderr)
+        sys.exit(1)
+
+    if args.fim is not None and args.fim < 1:
+        print(f"Valor inválido para --fim: {args.fim} (deve ser >= 1).", file=sys.stderr)
+        sys.exit(1)
+
+    inicio_solicitado = args.inicio if args.inicio is not None else 1
+    if args.fim is not None and args.fim < inicio_solicitado:
+        print(
+            f"Intervalo inválido: --fim ({args.fim}) deve ser >= --inicio ({inicio_solicitado}).",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     init_db()
 
     with make_client() as client:
@@ -26,7 +42,7 @@ def cmd_coletar(args):
 
         print(f"Último concurso disponível: {ultimo.concurso} ({ultimo.data})")
 
-        inicio = args.inicio or 1
+        inicio = inicio_solicitado
         if args.incremental:
             salvo = ultimo_concurso_salvo(loteria)
             inicio = salvo + 1
@@ -34,7 +50,14 @@ def cmd_coletar(args):
                 print(f"Base já atualizada. {contar_concursos(loteria)} concursos salvos.")
                 return
 
-        fim = args.fim or ultimo.concurso
+        fim = args.fim if args.fim is not None else ultimo.concurso
+        if args.fim is not None and fim < inicio:
+            print(
+                f"Intervalo inválido: --fim ({fim}) deve ser >= início ({inicio}).",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+
         total = fim - inicio + 1
 
         if total <= 0:
@@ -65,8 +88,11 @@ def cmd_coletar(args):
     print(f"Total na base: {contar_concursos(loteria)} concursos de {LOTERIAS[loteria]}.")
 
 
-def _coletar_loteria(loteria: str, client, completo: bool = False) -> None:
-    """Coleta uma loteria. Se completo=True, parte do concurso 1 (ignora incremental)."""
+def _coletar_loteria(loteria: str, client, completo: bool = False) -> bool:
+    """Coleta uma loteria. Se completo=True, parte do concurso 1 (ignora incremental).
+
+    Retorna True em caso de sucesso (incluindo base já atualizada) e False em falha.
+    """
     print(f"\n{'='*55}")
     print(f"  {LOTERIAS[loteria]}")
     print(f"{'='*55}")
@@ -76,7 +102,7 @@ def _coletar_loteria(loteria: str, client, completo: bool = False) -> None:
         ultimo = buscar_ultimo_concurso(loteria, client)
         if ultimo is None:
             print(f"  Erro: não foi possível acessar a API para {loteria}.")
-            return
+            return False
 
         if completo:
             inicio = 1
@@ -86,7 +112,7 @@ def _coletar_loteria(loteria: str, client, completo: bool = False) -> None:
 
         if inicio > ultimo.concurso:
             print(f"  Já atualizada — {contar_concursos(loteria)} concursos.")
-            return
+            return True
 
         total = ultimo.concurso - inicio + 1
         print(f"  Coletando concursos {inicio} a {ultimo.concurso} ({total} sorteios)...")
@@ -112,10 +138,12 @@ def _coletar_loteria(loteria: str, client, completo: bool = False) -> None:
 
         print(f"  {salvos} salvos, {erros} erros. Total: {contar_concursos(loteria)} concursos.")
         sys.stdout.flush()
+        return salvos > 0 or erros == 0
 
     except Exception as e:
         print(f"  Erro ao processar {loteria}: {e}")
         sys.stdout.flush()
+        return False
 
 
 def cmd_coletar_todas(args):
@@ -143,14 +171,19 @@ def cmd_coletar_todas(args):
             print(f"  {LOTERIAS[loteria]}: {removidos} concursos removidos.")
         sys.stdout.flush()
 
+    sucessos = 0
     with make_client() as client:
         for loteria in loterias:
-            _coletar_loteria(loteria, client, completo=completo)
+            if _coletar_loteria(loteria, client, completo=completo):
+                sucessos += 1
 
     print(f"\n{'='*55}")
     print("  Coleta finalizada.")
     print(f"{'='*55}")
     sys.stdout.flush()
+
+    if sucessos == 0:
+        sys.exit(1)
 
 
 def cmd_status(args):
