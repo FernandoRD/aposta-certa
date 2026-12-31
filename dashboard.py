@@ -2381,15 +2381,19 @@ with tab_ger:
                     st.rerun()
 
             st.divider()
-            st.caption("**Cron para atualização diária automática** (`crontab -e`):")
+            st.caption(
+                "**Atualização automática via systemd timer** "
+                "(`aposta-certa-update.timer` — consulte `deploy/README.md`):"
+            )
             st.code(
-                "30 21 * * * "
-                "/opt/aposta_certa/scripts/atualizar.sh "
-                ">> /opt/aposta_certa/logs/cron.log 2>&1\n\n"
-                "# Substitua /opt/aposta_certa pelo diretório do projeto.\n"
-                "# O script usa --apenas-existentes: só atualiza loterias que já\n"
-                "# têm dados na base. Para incluir uma nova loteria no cron, colete\n"
-                "# manualmente uma vez: python main.py coletar <loteria>"
+                "# Verificar agendamento e próximo disparo\n"
+                "sudo systemctl status aposta-certa-update.timer\n\n"
+                "# Disparar uma atualização manual imediatamente\n"
+                "sudo systemctl start aposta-certa-update.service\n\n"
+                "# O serviço usa --apenas-existentes: só atualiza loterias que já\n"
+                "# têm dados na base. Para incluir uma nova loteria, colete\n"
+                "# manualmente uma vez: python main.py coletar <loteria>",
+                language="bash",
             )
 
         # ── Sub-aba: Refazer Download ─────────────────────────────────────────────

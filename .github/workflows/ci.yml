@@ -30,7 +30,6 @@ jobs:
       - name: Syntax and config checks
         run: |
           python -m py_compile dashboard.py main.py collector/api.py collector/models.py collector/storage.py analysis/*.py tests/*.py
-          bash -n scripts/atualizar.sh
           python -c "import tomllib; tomllib.load(open('.streamlit/config.toml', 'rb'))"
 
       - name: Run unit tests

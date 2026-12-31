@@ -22,21 +22,13 @@ as análises já se adaptam automaticamente ao tamanho do sorteio.
 ---
 
 ### 1.2 Atualização automática agendada
-**Complexidade:** Baixa | **Valor:** Alto
+**Complexidade:** Baixa | **Valor:** Alto | **Status:** ✅ Implementado
 
-Criar um job que rode `--incremental` diariamente após o horário dos sorteios.
+A atualização incremental diária está implementada via **systemd timer**:
+- `deploy/aposta-certa-update.timer` — agenda a execução diária às 21h30 (após os sorteios)
+- `deploy/aposta-certa-update.service` — executa a coleta incremental com `--apenas-existentes`
 
-**Opção A — cron do sistema:**
-```cron
-# Mega-Sena sorteios: terça, quinta e sábado às 20h
-0 21 * * 2,4,6 cd /path/to/aposta_certa && venv/bin/python main.py coletar megasena --incremental
-```
-
-**Opção B — script Python com `schedule`:**
-```python
-import schedule, time
-schedule.every().tuesday.at("21:00").do(coletar, "megasena")
-```
+Consulte `deploy/README.md` para instruções de instalação e operação.
 
 ---
 
@@ -67,19 +59,14 @@ Atualmente só o 1º prêmio é salvo. Armazenar o rateio completo permite:
 ## 2. Análises Estatísticas
 
 ### 2.1 Teste qui-quadrado de uniformidade
-**Complexidade:** Baixa | **Valor:** Alto
+**Complexidade:** Baixa | **Valor:** Alto | **Status:** ✅ Implementado
 
 Verifica formalmente se as dezenas seguem distribuição uniforme
 ou se algum número desvia significativamente do esperado.
 
-```python
-# Para cada número n, frequência observada vs esperada
-# H0: todos os números têm a mesma probabilidade
-# p-value < 0.05 → rejeitar uniformidade
-from scipy.stats import chisquare
-freq_obs = [contagem[n] for n in range(1, 61)]
-stat, p = chisquare(freq_obs)
-```
+Implementado em Python puro usando `math.erfc` em `analysis/chisquare.py` (sem dependência de `scipy`):
+- H0: todos os números têm a mesma probabilidade
+- p-value < 0.05 → rejeitar uniformidade
 
 Resultado esperado: **p alto** (sem desvio significativo), confirmando que a loteria é justa.
 Se p for baixo, indica anomalia que merece investigação.
@@ -98,7 +85,7 @@ E[retorno] = Σ (P(k acertos) × prêmio(k acertos)) - custo_aposta
 Quando o acumulado é suficientemente alto, o valor esperado pode ficar positivo.
 Permite responder: *"A partir de qual valor acumulado a aposta 'vale a pena' matematicamente?"*
 
-Requer os dados de rateio completo (item 1.4).
+Atualmente, `analysis/valor_esperado.py` utiliza apenas a faixa principal de premiação (`premios[0]`). O armazenamento e o cálculo com o rateio completo de todas as faixas permanecem no item 1.4.
 
 ---
 
@@ -280,22 +267,21 @@ Permite construir um app mobile (Flutter/React Native) consumindo a mesma base d
 ---
 
 ### 4.3 Testes automatizados
-**Complexidade:** Média | **Valor:** Alto
+**Complexidade:** Média | **Valor:** Alto | **Status:** ✅ Implementado
 
-Adicionar testes unitários e de integração com `pytest`:
+Implementados via `unittest` (29 testes) com pipeline de CI em `.github/workflows/ci.yml`:
 
-```
+```text
 tests/
-├── test_collector.py   # mock da API, teste de parse
-├── test_storage.py     # CRUD no banco em memória
-├── test_frequency.py   # cálculos com dados fixos
-├── test_gaps.py
-├── test_backtest.py
-└── test_extrapolacao.py
+├── test_collector.py   # testes do coletor e armazenamento
+├── test_analysis.py    # testes dos módulos de análise estatística
+└── test_dashboard.py   # testes de integração do dashboard
 ```
 
-Importante: testar os módulos de análise com fixtures de dados sintéticos,
-não com dados reais do banco (garantia de reprodutibilidade).
+Execução local:
+```bash
+venv/bin/python -m unittest discover -s tests -v
+```
 
 ---
 
@@ -327,12 +313,14 @@ Organizando os itens por relação custo/benefício para as próximas implementa
 | Prioridade | Item | Status |
 |---|---|---|
 | ✅ Feito | 1.1 Coletar todas as loterias | `coletar-todas` + `--loterias` no CLI |
-| ✅ Feito | 1.2 Atualização automática | `scripts/atualizar.sh` + flag `--apenas-existentes` |
+| ✅ Feito | 1.2 Atualização automática | `deploy/aposta-certa-update.timer` + `deploy/aposta-certa-update.service` + flag `--apenas-existentes` |
 | ✅ Feito | 3.2 Conferidor de apostas | Aba 🎯 Conferidor no dashboard |
 | ✅ Feito | Gerenciador de dados | Aba ⚙️ Gerenciar: status, coleta, limpar, refazer |
 | ✅ Feito | Dezenas por jogo configuráveis | Slider min→max no gerador (limites oficiais por loteria) |
 | ✅ Feito | 2.1 Teste qui-quadrado | `analysis/chisquare.py` — sub-aba "📐 Qualidade Estatística" em Avançado |
-| ✅ Feito | 2.2 Valor esperado | `analysis/valor_esperado.py` — sub-aba "💰 Valor Esperado" em Avançado |
+| ✅ Feito | 2.2 Valor esperado | `analysis/valor_esperado.py` (`premios[0]`) — sub-aba "💰 Valor Esperado" em Avançado |
+| ✅ Feito | 2.3 Z-score por número | `zscore_numeros` em `analysis/chisquare.py` |
 | ✅ Feito | 3.5 Análise por concurso | Aba "🔍 Concurso" no dashboard |
+| ✅ Feito | 4.3 Testes automatizados | `tests/test_collector.py`, `tests/test_analysis.py`, `tests/test_dashboard.py` (29 testes via `unittest`) + CI |
 | 🥉 Baixa | 4.1 Docker | Facilita deploy mas não agrega análise |
 | 🥉 Baixa | 2.5 Machine Learning | Alto esforço, resultado provavelmente marginal |

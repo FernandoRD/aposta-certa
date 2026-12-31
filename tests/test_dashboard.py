@@ -164,13 +164,16 @@ class TestDashboardRuntime(unittest.TestCase):
 
         code_blocks = [c.value for c in at.code]
         self.assertTrue(
-            any("/opt/aposta_certa" in block for block in code_blocks),
-            "Snippet de cron com '/opt/aposta_certa' não encontrado.",
+            any("aposta-certa-update.timer" in block for block in code_blocks),
+            "Snippet de systemd timer com 'aposta-certa-update.timer' não encontrado.",
+        )
+        self.assertTrue(
+            any("aposta-certa-update.service" in block for block in code_blocks),
+            "Snippet de systemd service com 'aposta-certa-update.service' não encontrado.",
         )
         local_root = str(PROJECT_ROOT)
-        if local_root != "/opt/aposta_certa":
-            for block in code_blocks:
-                self.assertNotIn(local_root, block)
+        for block in code_blocks:
+            self.assertNotIn(local_root, block)
 
 
 if __name__ == "__main__":

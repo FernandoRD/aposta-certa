@@ -17,16 +17,16 @@ em Python e dashboard interativo em Streamlit com 11 abas.
 ```text
 aposta_certa/
 ├── collector/
-│   ├── api.py          # Cliente HTTP da API da Caixa
-│   ├── models.py       # Dataclass Sorteio + LOTERIAS_LIMITES + LOTERIAS + parse_sorteio()
-│   └── storage.py      # Leitura/escrita SQLite + limpar_loteria()
+│   ├── api.py          # Cliente HTTP da API da Caixa (_validar_loteria, concurso >= 1)
+│   ├── models.py       # Dataclass Sorteio + LOTERIAS_LIMITES + LOTERIAS_FAIXA_NUMEROS + parse_sorteio()
+│   └── storage.py      # Leitura/escrita SQLite (WAL, init_db()) + limpar_loteria()
 ├── analysis/
-│   ├── base.py         # Carregamento de dados (com cache LRU)
+│   ├── base.py         # Carregamento de dados (cache LRU + contextlib.closing)
 │   ├── frequency.py    # Frequência histórica de dezenas
 │   ├── gaps.py         # Análise de atraso por número
 │   ├── distribution.py # Paridade, soma, décadas, consecutivos, quadrantes, finais
 │   ├── correlation.py  # Co-ocorrência, lift de pares e trios
-│   ├── generator.py    # Gerador com 5 filtros estatísticos
+│   ├── generator.py    # Gerador com 5 filtros estatísticos condicionais
 │   ├── heatmap.py      # Matriz de co-ocorrência
 │   ├── repeticoes.py   # Repetições entre sorteios consecutivos
 │   ├── sazonal.py      # Padrões por mês e dia da semana
@@ -35,22 +35,27 @@ aposta_certa/
 │   ├── conferidor.py   # Conferência de jogos contra histórico
 │   ├── chisquare.py    # Qui-quadrado de uniformidade e z-score
 │   └── valor_esperado.py # Probabilidades exatas e valor esperado por jackpot
-├── scripts/
-│   └── atualizar.sh    # Script para cron (atualização automática)
 ├── deploy/
-│   ├── aposta-certa.service         # Dashboard Streamlit (systemd, porta 80)
-│   ├── aposta-certa-update.service  # Atualização incremental (oneshot)
-│   ├── aposta-certa-update.timer    # Agenda diária (21h30)
+│   ├── aposta-certa.service         # Dashboard Streamlit (systemd, 127.0.0.1:8501, User=aposta)
+│   ├── aposta-certa-update.service  # Atualização incremental (oneshot, User=aposta)
+│   ├── aposta-certa-update.timer    # Agenda diária (21h30, RandomizedDelaySec=300)
 │   └── README.md                    # Instruções de deploy no Debian 13
+├── tests/
+│   ├── test_collector.py  # Testes do coletor, modelos, API e storage
+│   ├── test_analysis.py   # Testes dos módulos de análise e gerador
+│   └── test_dashboard.py  # Testes de helpers, estado e segurança do dashboard
+├── .github/workflows/
+│   └── ci.yml          # Integração contínua (unittest)
 ├── data/
-│   └── loterias.db     # Banco SQLite
+│   └── loterias.db     # Banco SQLite (WAL)
 ├── assets/
 │   └── logo.svg        # Logo da marca (st.logo na sidebar)
 ├── .streamlit/
-│   └── config.toml     # Tema dark do Streamlit
+│   └── config.toml     # Tema dark e configurações de segurança do Streamlit
 ├── dashboard.py        # Interface Streamlit (11 abas)
-├── main.py             # CLI de coleta
-└── requirements.txt
+├── main.py             # CLI de coleta (lock fcntl.flock)
+├── requirements.txt    # Dependências diretas
+└── requirements.lock   # Dependências travadas (lockfile)
 ```
 
 ---
@@ -64,6 +69,9 @@ aposta_certa/
 | `streamlit` | **1.61** | Dashboard interativo + componente do teclado (`st.components.v2`) |
 | `plotly` | 5.22 | Gráficos interativos |
 | `numpy` | 1.26 | Álgebra linear para extrapolação |
+| `pandas` | 2.0 | Tabelas e manipulação de dados no dashboard |
+
+> Versões transitivas travadas ficam em `requirements.lock`.
 
 > O piso do Streamlit é **1.61**, não 1.35: `_TECLADO` é registrado no nível de módulo
 > em `dashboard.py` via `st.components.v2.component`, e a montagem passa `width` em pixels.
@@ -142,6 +150,19 @@ devolve `None`.
 
 Se `client` não for passado, a função cria e fecha o seu próprio (`make_client()`).
 
+### Validação de entrada (`collector/models.py` e `collector/api.py`)
+
+- **`LOTERIAS_FAIXA_NUMEROS`** (`collector/models.py`): define a faixa válida `(min_num, max_num)`
+  dos números sorteados por loteria — `megasena: (1, 60)`, `lotofacil: (1, 25)`,
+  `quina: (1, 80)`, `lotomania: (0, 100)`, `duplasena: (1, 50)`, `timemania: (1, 80)`,
+  `diadesorte: (1, 31)`, `supersete: (0, 9)`.
+- **`parse_sorteio(loteria, data)`**: validação estrita de payload — exige `dict`,
+  `numero` inteiro `> 0` (rejeita `bool`), `dataApuracao` válida em `%d/%m/%Y`,
+  `listaDezenas` não vazia com itens numéricos dentro da faixa de `LOTERIAS_FAIXA_NUMEROS`,
+  e trata valores numéricos auxiliares com `_safe_int` / `_safe_float`.
+- **`_validar_loteria(loteria)`** (`collector/api.py`): allowlist contra `LOTERIAS`;
+  `buscar_concurso()` também rejeita `concurso` não inteiro, `bool` ou `< 1`.
+
 ### Loterias suportadas
 
 | Chave | Nome | Mín dezenas | Máx dezenas | Total (Jun/2026) |
@@ -206,7 +227,7 @@ python main.py coletar-todas --loterias megasena quina lotofacil
 # Apagar dados existentes e refazer download completo
 python main.py coletar-todas --completo --loterias megasena
 
-# Atualizar apenas loterias que já têm dados (seguro para cron)
+# Atualizar apenas loterias que já têm dados (usado pelo timer systemd)
 python main.py coletar-todas --apenas-existentes
 
 # Ver status de todas as loterias
@@ -219,30 +240,37 @@ python main.py status megasena
 **Delay entre requisições:** 300ms (respeitando o servidor da Caixa).
 **Tempo estimado para coleta completa da Mega-Sena:** ~15–20 min.
 
-### Atualização automática (cron)
+### Garantias da CLI (`main.py`)
 
-O script `scripts/atualizar.sh` usa `--apenas-existentes` — atualiza só loterias com dados
-na base, evitando downloads completos inesperados.
+- **Lock inter-processo:** `_collector_lock()` usa `fcntl.flock(LOCK_EX | LOCK_NB)` sobre
+  `data/.collector.lock`, evitando coletas concorrentes entre timer systemd, CLI manual e
+  dashboard.
+- **Validação de limites:** `cmd_coletar` exige `--inicio >= 1`, `--fim >= 1` e
+  `--fim >= inicio` (falhando com código de saída diferente de zero em caso inválido).
+- **Falha explícita:** em `coletar-todas`, se todas as loterias selecionadas falharem
+  (`sucessos == 0`), a CLI encerra com `sys.exit(1)` para sinalizar erro ao systemd.
 
-```bash
-crontab -e
-# Exemplo: todo dia às 21h30
-30 21 * * * /path/to/aposta_certa/scripts/atualizar.sh >> /path/to/logs/cron.log 2>&1
-```
+### Atualização automática e deploy via systemd (`deploy/`)
 
-### Deploy via systemd (`deploy/`)
-
-Alternativa ao cron para produção (Debian 13). Units assumem o projeto em
-`/opt/aposta_certa` rodando como **root** (bind direto na porta 80):
+As units assumem o projeto em `/opt/aposta_certa` rodando como usuário dedicado sem
+privilégios (`User=aposta`, `Group=aposta`), com o dashboard escutando apenas localmente
+em `127.0.0.1:8501` (atrás de proxy reverso TLS):
 
 | Unit | Tipo | Função |
 | --- | --- | --- |
-| `aposta-certa.service` | `simple` | Dashboard Streamlit na porta 80, restart automático, boot |
-| `aposta-certa-update.service` | `oneshot` | `coletar-todas --apenas-existentes` (logs no journald) |
-| `aposta-certa-update.timer` | `timer` | `OnCalendar=*-*-* 21:30:00`, `Persistent=true` |
+| `aposta-certa.service` | `simple` | Dashboard Streamlit em `127.0.0.1:8501`, restart automático, boot |
+| `aposta-certa-update.service` | `oneshot` | `coletar-todas --apenas-existentes` (`TimeoutStartSec=30min`, logs no journald) |
+| `aposta-certa-update.timer` | `timer` | `OnCalendar=*-*-* 21:30:00`, `Persistent=true`, `RandomizedDelaySec=300` |
 
-Para rodar como usuário não-root, adicionam-se `User=`/`Group=` +
-`AmbientCapabilities=CAP_NET_BIND_SERVICE`. Detalhes em `deploy/README.md`.
+Diretivas de endurecimento aplicadas nas units de serviço:
+
+- `NoNewPrivileges=true`, `CapabilityBoundingSet=` (vazio), `UMask=0027`
+- `ProtectSystem=strict`, `ProtectHome=true`, `ReadWritePaths=/opt/aposta_certa/data`
+- `PrivateTmp=true`, `PrivateDevices=true`
+- `ProtectKernelTunables=true`, `ProtectKernelModules=true`, `ProtectControlGroups=true`
+- `LockPersonality=true`, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`
+
+Detalhes completos em `deploy/README.md`.
 
 ---
 
@@ -409,21 +437,22 @@ jogos = gerar_multiplos_jogos("megasena", quantidade=5, tamanho=6, estrategia="b
 | `balanceado` | ~50% dezenas quentes + ~25% atrasadas + ~25% frias |
 | `quente` | Pool dos 20 números com maior frequência histórica |
 | `frio` | Pool dos 20 números com menor frequência histórica |
-| `atrasado` | Pool dos 20 números com maior gap atual |
+| `atrasado` | Pool retornado por `numeros_atrasados(loteria, fator=1.2)` (se insuficiente para o tamanho pedido, recorre a todos os números) |
 | `aleatorio` | Seleção aleatória pura (baseline de comparação) |
 
 **Filtros aplicados (`_valido()` — até 1.000 tentativas por jogo):**
 
-| Função | Regra |
-| --- | --- |
-| `_soma_ok` | `abs(soma - média) ≤ desvio × 1.2` |
-| `_paridade_ok` | Par/ímpar entre as 3 combinações mais comuns histórica |
-| `_consecutivos_ok` | Sem sequência de 3+ números consecutivos |
-| `_quadrantes_ok` | Cobertura de ≥ 3 dos 4 quadrantes do volante |
-| `_finais_ok` | Máx 2 dezenas com o mesmo dígito final |
+| Função | Regra | Condição |
+| --- | --- | --- |
+| `_soma_ok` | `abs(soma - média) ≤ desvio × 1.2` | Apenas no tamanho natural do sorteio |
+| `_paridade_ok` | Par/ímpar entre as 3 combinações mais comuns históricas | Apenas no tamanho natural do sorteio |
+| `_consecutivos_ok` | Sem sequência de 3+ números consecutivos | Ignorado se `len(dezenas) > 20` |
+| `_quadrantes_ok` | Cobertura de ≥ 3 dos 4 quadrantes do volante | Sempre aplicado |
+| `_finais_ok` | Máx 2 dezenas com o mesmo dígito final | Ignorado se `len(dezenas) > 20` |
 
 O parâmetro `tamanho` aceita qualquer valor entre `LOTERIAS_LIMITES[loteria][0]` e
-`LOTERIAS_LIMITES[loteria][1]`.
+`LOTERIAS_LIMITES[loteria][1]`. Em `gerar_multiplos_jogos()`, a quantidade de jogos únicos
+solicitada é limitada por `math.comb(len(pool), tamanho)`.
 
 ---
 
@@ -565,7 +594,7 @@ Cada método é uma função `fit(y, **params) -> (proximo, ajuste, extras)`, re
 | --- | --- | --- | --- |
 | `polinomial` | `_fit_polinomial` | Regressão polinomial (`polyfit`) | `grau` (3) |
 | `lsq` | `_fit_lsq` | Mínimos quadrados (`lstsq`, base de Vandermonde) | `grau` (1) |
-| `lowess` | `_fit_lowess` | Regressão local ponderada (tricúbica), janela contígua | `frac` (0.3) |
+| `lowess` | `_fit_lowess` | Regressão local ponderada (tricúbica), janela contígua limitada a `MAX_LOWESS_N = 1000` | `frac` (0.3) |
 | `spline` | `_fit_spline` | Suavizador de Whittaker (penalidade na 2ª diferença) | `lam` (50.0) |
 | `huber` | `_fit_huber` | Regressão robusta de Huber (IRLS) | `delta` (1.35) |
 | `mm_linear` | `_fit_mm_linear` | Média móvel + reta sobre o suavizado | `janela` (10) |
@@ -719,11 +748,21 @@ método, e traz uma breve descrição da técnica.
 
 ### Sub-abas de ⚙️ Gerenciar
 
+> **Controle de acesso:** a aba **Gerenciar** é desabilitada por padrão e só habilita ações
+> administrativas quando a variável de ambiente `APOSTA_ENABLE_ADMIN` está definida como
+> `1`, `true` ou `yes` antes de iniciar o dashboard.
+
 | Sub-aba | Função |
 | --- | --- |
 | Atualizar | Coleta incremental com console ao vivo |
-| Refazer Download | Apaga e baixa tudo novamente |
-| Limpar Dados | Remove sorteios do banco (com confirmação) |
+| Refazer Download | Apaga e baixa tudo novamente (`--completo`, confirmação em 2 etapas via `confirm_refazer`) |
+| Limpar Dados | Remove sorteios do banco (confirmação em 2 etapas via `confirm_limpar`) |
+
+**Estado da coleta em background (`_get_bg_state`):**
+
+Compartilhado entre reruns via `@st.cache_resource` (não usa `st.session_state`, pois
+threads sem `ScriptRunContext` não conseguem acessá-lo). Retorna
+`(threading.Lock(), {"collecting": False, "lines": collections.deque(maxlen=500), "returncode": None})`.
 
 ### Controles globais (sidebar)
 
@@ -765,7 +804,7 @@ nesses pontos — um dropdown de até 100 opções era ruim de usar, e uma vers�
 com o container) nem à resposta imediata (cada tecla causava um rerun).
 
 Componente inline `st.components.v2.component("aposta_teclado_numerico", ...)`, registrado
-**uma vez** no nível de módulo (linha ~675 de `dashboard.py`) — registrar dentro da função
+**uma vez** no nível de módulo (linha ~794 de `dashboard.py`) — registrar dentro da função
 de montagem re-registraria o nome a cada instância.
 
 ```python
@@ -846,11 +885,15 @@ Lotomania e Super Sete começam em **0** — daí o teclado receber `min_num` em
 > em duas colunas), mas o teclado exige dezenas distintas. É anterior ao teclado — o
 > `st.multiselect` original tinha a mesma restrição — e o Conferidor não cobre esse caso.
 
-### Identidade visual
+### Identidade visual e configuração (`.streamlit/config.toml`)
 
-Definida no topo de `dashboard.py` (logo após `st.set_page_config`):
+Definida no topo de `dashboard.py` (logo após `st.set_page_config`) e em `.streamlit/config.toml`:
 
-- `.streamlit/config.toml` — tema dark do Streamlit (`primaryColor`, fundos, fonte).
+- `[theme]` — tema dark do Streamlit (`primaryColor`, fundos, fonte).
+- `[server]` — `address = "127.0.0.1"`, `headless = true`, `runOnSave = false`,
+  `enableCORS = true`, `enableXsrfProtection = true`.
+- `[client]` — `showErrorDetails = "none"` (não expõe tracebacks na UI).
+- `[browser]` — `gatherUsageStats = false`.
 - `LOTERIAS_CORES` — cor de marca por loteria; `COR_LOTERIA` é a cor da loteria ativa
   (definida após o seletor) e tinge cabeçalho, destaques e linhas-chave dos gráficos.
 - Escalas de cor curadas e reutilizadas: `ESCALA_FREQ` (frequências), `ESCALA_QUENTE`
@@ -867,17 +910,38 @@ Definida no topo de `dashboard.py` (logo após `st.set_page_config`):
 
 ```python
 from collector.storage import (
+    init_db,
     salvar_sorteio, salvar_sorteios,
     ultimo_concurso_salvo, contar_concursos,
     limpar_loteria,
 )
 
+# Garante criação da tabela sorteios e índices
+init_db()
+
 # Remove todos os sorteios de uma loteria; retorna linhas apagadas
 removidos = limpar_loteria("megasena")
 ```
 
+As conexões em `collector/storage.py` usam `@contextmanager` (`_connect()`), com
+`PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=30000;`, commit/rollback transacional e
+fechamento explícito (`conn.close()`). Em `analysis/base.py`, `_carregar_sorteios_cached()`
+usa `contextlib.closing(sqlite3.connect(db_path))` para fechamento explícito das leituras.
+
 Após `limpar_loteria`, o dashboard invalida o cache LRU automaticamente
 (via `_carregar_sorteios_cached.cache_clear()`).
+
+---
+
+## Testes e CI
+
+- Suíte em `tests/` com **29 testes** usando `unittest` (`test_collector.py`,
+  `test_analysis.py`, `test_dashboard.py`).
+- Pipeline de integração contínua em `.github/workflows/ci.yml`.
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ---
 

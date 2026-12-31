@@ -23,6 +23,7 @@ As units rodam como usuário de sistema **`aposta`** (`User=aposta`, `Group=apos
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin aposta
+sudo mkdir -p /opt/aposta_certa/data
 sudo chown -R root:root /opt/aposta_certa
 sudo chown -R aposta:aposta /opt/aposta_certa/data
 ```
@@ -69,7 +70,8 @@ O Streamlit utiliza WebSockets para comunicação em tempo real (`/_stcore/strea
 
 ```nginx
 server {
-    listen 443 ssl http2;
+    listen 443 ssl;
+    http2 on;
     server_name aposta.exemplo.com;
 
     ssl_certificate     /etc/letsencrypt/live/aposta.exemplo.com/fullchain.pem;
