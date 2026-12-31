@@ -1,21 +1,31 @@
 # Deploy via systemd (Debian 13 "trixie")
 
-Units para rodar o **Aposta Certa** como serviço no Debian 13:
+Units para rodar o **Aposta Certa** como serviço no Debian 13 com usuário dedicado sem privilégios (`aposta`) e acesso externo via proxy reverso com TLS:
 
 | Arquivo | Função |
 | --- | --- |
-| `aposta-certa.service` | Dashboard Streamlit (long-running, restart automático, sobe no boot) |
+| `aposta-certa.service` | Dashboard Streamlit em `127.0.0.1:8501` (long-running, restart automático, sobe no boot) |
 | `aposta-certa-update.service` | Atualização incremental das loterias (oneshot) |
 | `aposta-certa-update.timer` | Agenda a atualização todo dia às 21h30 (substitui o cron) |
 
 ## Pré-requisitos
 
 - Projeto em `/opt/aposta_certa` com o virtualenv em `/opt/aposta_certa/venv`.
-- Dependências instaladas no venv: `pip install -r requirements.txt`.
+- Dependências instaladas no venv de forma reproduzível:
+  ```bash
+  /opt/aposta_certa/venv/bin/pip install -r /opt/aposta_certa/requirements.lock
+  ```
+  (ou `pip install -r requirements.txt` para instalar as versões compatíveis mais recentes).
 
-As units rodam como **root** (sem `User=`/`Group=`), o que permite o bind direto na
-porta 80. Se o caminho do projeto for outro, ajuste `WorkingDirectory`, `ExecStart` e
-`ReadWritePaths`. Para rodar como usuário não-root, veja a seção no fim.
+As units rodam como usuário de sistema **`aposta`** (`User=aposta`, `Group=aposta`), com `ProtectSystem=strict`, `CapabilityBoundingSet=` (sem capabilities Linux) e escrita restrita a `/opt/aposta_certa/data`. Se o caminho do projeto for outro, ajuste `WorkingDirectory`, `ExecStart` e `ReadWritePaths`.
+
+### Criar usuário dedicado e ajustar permissões
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin aposta
+sudo chown -R root:root /opt/aposta_certa
+sudo chown -R aposta:aposta /opt/aposta_certa/data
+```
 
 ## Instalação (units de sistema)
 
@@ -49,27 +59,66 @@ journalctl -u aposta-certa-update.service -e
 systemctl list-timers aposta-certa-update.timer
 ```
 
-O dashboard fica em `http://<host>` (porta 80, bind em `0.0.0.0`). Como roda como root,
-o bind na porta privilegiada 80 funciona sem capabilities extras. Para restringir ao
-localhost, troque `--server.address 0.0.0.0` por `127.0.0.1`.
+O dashboard escuta exclusivamente em `http://127.0.0.1:8501` e deve ser publicado através de um proxy reverso com TLS.
 
-## Alternativa: rodar como usuário não-root
+## Proxy reverso com TLS
 
-Para não rodar como root, adicione ao `[Service]` do `aposta-certa.service` um usuário
-existente e a capability para a porta 80:
+O Streamlit utiliza WebSockets para comunicação em tempo real (`/_stcore/stream`), portanto o proxy reverso precisa encaminhar corretamente os cabeçalhos de upgrade.
 
-```ini
-User=aposta
-Group=aposta
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+### Exemplo com Nginx
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name aposta.exemplo.com;
+
+    ssl_certificate     /etc/letsencrypt/live/aposta.exemplo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/aposta.exemplo.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8501;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Suporte a WebSocket (necessário para o Streamlit)
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 86400;
+    }
+}
 ```
 
-Crie o usuário e dê posse do projeto:
+### Exemplo com Caddy
+
+```caddyfile
+aposta.exemplo.com {
+    reverse_proxy 127.0.0.1:8501
+}
+```
+
+O Caddy gerencia automaticamente os certificados TLS (Let's Encrypt) e o encaminhamento de WebSockets.
+
+## Habilitar a aba de gerenciamento (opcional)
+
+Por segurança, a aba administrativa/de gerenciamento fica **desabilitada por padrão**. Para habilitá-la em ambientes confiáveis (preferencialmente protegidos por autenticação no proxy reverso), crie um drop-in do systemd:
 
 ```bash
-sudo useradd --system --home /opt/aposta_certa --shell /usr/sbin/nologin aposta
-sudo chown -R aposta:aposta /opt/aposta_certa
+sudo systemctl edit aposta-certa.service
 ```
 
-O serviço de atualização (`aposta-certa-update.service`) só precisa do `User=`/`Group=`.
+Adicione o conteúdo abaixo e salve:
+
+```ini
+[Service]
+Environment="APOSTA_ENABLE_ADMIN=1"
+```
+
+Em seguida, recarregue e reinicie o serviço:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart aposta-certa.service
+```

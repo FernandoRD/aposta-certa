@@ -1,25 +1,27 @@
 [Unit]
 Description=Aposta Certa - dashboard Streamlit
-Documentation=https://gitea.durso.tec.br/fernando/aposta_certa
+Documentation=file:///opt/aposta_certa/deploy/README.md
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Roda como root — bind direto na porta 80, sem capabilities extras.
+User=aposta
+Group=aposta
 WorkingDirectory=/opt/aposta_certa
 ExecStart=/opt/aposta_certa/venv/bin/streamlit run dashboard.py \
-    --server.port 80 \
-    --server.address 0.0.0.0 \
+    --server.port 8501 \
+    --server.address 127.0.0.1 \
     --server.headless true \
     --browser.gatherUsageStats false
 Restart=on-failure
 RestartSec=5
 
-# Endurecimento basico
+# Endurecimento
 NoNewPrivileges=true
+CapabilityBoundingSet=
 PrivateTmp=true
-ProtectSystem=full
+ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/aposta_certa/data
 UMask=0027

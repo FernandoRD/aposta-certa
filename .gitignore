@@ -174,3 +174,16 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 
+# Security & local runtime hygiene
+.env.*
+*.env
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.crt
+*.p12
+.claude/settings.local.json
+data/.collector.lock
+

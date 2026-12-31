@@ -1,4 +1,6 @@
+import collections
 import copy
+import os
 import subprocess
 import sys
 import threading
@@ -119,18 +121,27 @@ st.markdown(
 )
 
 # ── Coleta em background (estado compartilhado) ───────────────────────────────
-# Usamos um dict Python puro para comunicação com o thread de background.
+# Usamos um dict Python puro protegido por Lock (persistido via cache_resource
+# entre reruns do Streamlit) para comunicação com o thread de background.
 # st.session_state não é acessível de threads sem ScriptRunContext.
 
-_bg = {
-    "collecting": False,
-    "lines": [],
-    "returncode": None,
-}
+
+@st.cache_resource
+def _get_bg_state() -> tuple[threading.Lock, dict]:
+    return threading.Lock(), {
+        "collecting": False,
+        "lines": collections.deque(maxlen=500),
+        "returncode": None,
+    }
+
+
+_bg_lock, _bg = _get_bg_state()
 
 # Inicializa apenas os estados de UI que pertencem ao session_state
 if "confirm_limpar" not in st.session_state:
     st.session_state["confirm_limpar"] = None
+if "confirm_refazer" not in st.session_state:
+    st.session_state["confirm_refazer"] = None
 
 _PYTHON = sys.executable
 _MAIN = str(Path(__file__).parent / "main.py")
@@ -143,28 +154,77 @@ except Exception:
     pass
 
 
-def _run_cmd(cmd: list[str]) -> None:
-    _bg["collecting"] = True
-    _bg["lines"] = []
-    _bg["returncode"] = None
+def _admin_enabled() -> bool:
+    return os.environ.get("APOSTA_ENABLE_ADMIN", "").strip().lower() in ("1", "true", "yes")
+
+
+def _run_cmd(cmd: list[str]) -> bool:
+    if "--loterias" in cmd:
+        idx = cmd.index("--loterias")
+        for arg in cmd[idx + 1:]:
+            if arg not in LOTERIAS:
+                raise ValueError(f"Loteria inválida: {arg!r}")
+
+    bg_lock, bg = _bg_lock, _bg
+    with bg_lock:
+        if bg["collecting"]:
+            return False
+        bg["collecting"] = True
+        bg["lines"].clear()
+        bg["returncode"] = None
 
     def _worker():
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, bufsize=1,
-        )
-        for line in proc.stdout:
-            _bg["lines"].append(line.rstrip())
-        proc.wait()
-        _bg["collecting"] = False
-        _bg["returncode"] = proc.returncode
-        _carregar_sorteios_cached.cache_clear()
+        proc = None
+        rc = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+                bufsize=1,
+            )
+            if proc.stdout is not None:
+                for line in proc.stdout:
+                    with bg_lock:
+                        bg["lines"].append(line.rstrip())
+            rc = proc.wait(timeout=10)
+        except Exception as exc:
+            with bg_lock:
+                bg["lines"].append(f"[erro] {exc}")
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                    rc = proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        proc.kill()
+                        rc = proc.wait(timeout=5)
+                    except Exception:
+                        rc = -1
+            elif proc is not None:
+                rc = proc.returncode
+            else:
+                rc = -1
+        finally:
+            if proc is not None and proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            with bg_lock:
+                bg["collecting"] = False
+                bg["returncode"] = rc
+                _carregar_sorteios_cached.cache_clear()
 
     threading.Thread(target=_worker, daemon=True).start()
+    return True
 
 
 def _collecting() -> bool:
-    return bool(_bg["collecting"])
+    with _bg_lock:
+        return bool(_bg["collecting"])
 
 # ── Próximo concurso (dado ao vivo da API) ────────────────────────────────────
 
@@ -246,14 +306,17 @@ with st.sidebar:
         )
 
     st.divider()
-    ultimos_n = st.slider(
-        "Considerar apenas os últimos N concursos",
-        min_value=50,
-        max_value=total_concursos,
-        value=total_concursos,
-        step=50,
-        help="Filtra a janela de análise. Use valores menores para capturar tendências recentes.",
-    )
+    if total_concursos > 50:
+        ultimos_n = st.slider(
+            "Considerar apenas os últimos N concursos",
+            min_value=50,
+            max_value=total_concursos,
+            value=total_concursos,
+            step=50,
+            help="Filtra a janela de análise. Use valores menores para capturar tendências recentes.",
+        )
+    else:
+        ultimos_n = total_concursos
 
 # ── Helpers de extrapolação (compartilhados pelas sub-abas) ───────────────────
 
@@ -277,11 +340,15 @@ def _controles_extrap(key_prefix: str):
                 help=f"Quantas dezenas o jogo terá. Mínimo {pmin}, máximo {pmax} (regra da Caixa).",
             )
     with c2:
-        un = st.slider(
-            "Últimos N sorteios", 100, total_concursos, min(500, total_concursos),
-            step=100, key=f"{key_prefix}_un",
-            help="Janela de histórico usada para ajustar cada modelo.",
-        )
+        if total_concursos > 100:
+            un = st.slider(
+                "Últimos N sorteios", 100, total_concursos, min(500, total_concursos),
+                step=100, key=f"{key_prefix}_un",
+                help="Janela de histórico usada para ajustar cada modelo.",
+            )
+        else:
+            un = total_concursos
+            st.metric("Últimos N sorteios", un)
     return int(n), int(un)
 
 
@@ -1460,10 +1527,14 @@ with tab_avancado:
 
         col1, col2 = st.columns(2)
         with col1:
-            ext_ultimos_n = st.slider(
-                "Últimos N sorteios para treino", 100, total_concursos, 500, step=100,
-                help="Janela de dados usada para treinar cada método de extrapolação. Valores maiores capturam tendências de longo prazo; menores, tendências recentes.",
-            )
+            if total_concursos > 100:
+                ext_ultimos_n = st.slider(
+                    "Últimos N sorteios para treino", 100, total_concursos, min(500, total_concursos), step=100,
+                    help="Janela de dados usada para treinar cada método de extrapolação. Valores maiores capturam tendências de longo prazo; menores, tendências recentes.",
+                )
+            else:
+                ext_ultimos_n = total_concursos
+                st.metric("Últimos N sorteios para treino", ext_ultimos_n)
         with col2:
             mostrar_validacao = st.checkbox(
                 "Mostrar validação (MAE por método)", value=False,
@@ -1581,10 +1652,14 @@ with tab_avancado:
                 help="Grau do ajuste. 1 = reta (tendência linear). Graus altos capturam curvas, mas tendem a oscilar e exagerar na extrapolação (overfitting).",
             )
         with col3:
-            poli_ultimos_n = st.slider(
-                "Últimos N sorteios", 100, total_concursos, 500, step=100, key="poli_n",
-                help="Janela de histórico usada para ajustar cada polinômio.",
-            )
+            if total_concursos > 100:
+                poli_ultimos_n = st.slider(
+                    "Últimos N sorteios", 100, total_concursos, min(500, total_concursos), step=100, key="poli_n",
+                    help="Janela de histórico usada para ajustar cada polinômio.",
+                )
+            else:
+                poli_ultimos_n = total_concursos
+                st.metric("Últimos N sorteios", poli_ultimos_n)
 
         if st.button("Extrapolar", type="primary", key="btn_poli"):
             with st.spinner("Ajustando polinômios..."):
@@ -1770,15 +1845,18 @@ with tab_avancado:
             "p-value alto (> 0,05) → sem evidência de desvio."
         )
 
-        chi_ultimos_n = st.slider(
-            "Últimos N sorteios para o teste",
-            min_value=50,
-            max_value=total_concursos,
-            value=total_concursos,
-            step=50,
-            key="chi_n",
-            help="Use o total para validar toda a série histórica. Reduza para testar apenas um período recente — útil para detectar desvios que surgiram recentemente.",
-        )
+        if total_concursos > 50:
+            chi_ultimos_n = st.slider(
+                "Últimos N sorteios para o teste",
+                min_value=50,
+                max_value=total_concursos,
+                value=total_concursos,
+                step=50,
+                key="chi_n",
+                help="Use o total para validar toda a série histórica. Reduza para testar apenas um período recente — útil para detectar desvios que surgiram recentemente.",
+            )
+        else:
+            chi_ultimos_n = total_concursos
         chi_n_param = chi_ultimos_n if chi_ultimos_n < total_concursos else None
 
         resultado_chi = teste_uniformidade(loteria, chi_n_param)
@@ -2231,182 +2309,218 @@ with tab_concurso:
 with tab_ger:
     st.header("Gerenciar Coleta de Dados")
 
-    # Status de todas as loterias (auto-atualiza durante coleta)
-    @st.fragment(run_every=2)
-    def _status_ger():
-        rows = []
-        for k, nome in LOTERIAS.items():
-            n = contar_concursos(k)
-            ult = ultimo_concurso_salvo(k)
-            rows.append({
-                "Loteria": nome,
-                "Concursos": n,
-                "Último salvo": str(ult) if n > 0 else "—",
-                "Status": "✅ Com dados" if n > 0 else "⬜ Vazio",
-            })
-        df_status = pd.DataFrame(rows)
-        st.dataframe(df_status, width='stretch', hide_index=True)
-        if _collecting():
-            st.info("⏳ Coleta em andamento — atualizando a cada 2 s.")
-
-    _status_ger()
-
-    st.divider()
-
-    sub_atualizar, sub_refazer, sub_limpar = st.tabs([
-        "🔄 Atualizar (incremental)",
-        "⬇️ Refazer Download",
-        "🗑️ Limpar Dados",
-    ])
-
-    # ── Sub-aba: Atualizar ────────────────────────────────────────────────────
-
-    with sub_atualizar:
-        st.markdown(
-            "Coleta apenas os concursos **novos** desde o último salvo na base."
+    if not _admin_enabled():
+        st.info(
+            "Ações de gerenciamento, coleta e exclusão de dados estão desabilitadas "
+            "por padrão por segurança. Para habilitá-las, defina a variável de ambiente "
+            "`APOSTA_ENABLE_ADMIN=1` antes de iniciar o dashboard."
         )
+    else:
+        # Status de todas as loterias (auto-atualiza durante coleta)
+        @st.fragment(run_every=2)
+        def _status_ger():
+            rows = []
+            for k, nome in LOTERIAS.items():
+                n = contar_concursos(k)
+                ult = ultimo_concurso_salvo(k)
+                rows.append({
+                    "Loteria": nome,
+                    "Concursos": n,
+                    "Último salvo": str(ult) if n > 0 else "—",
+                    "Status": "✅ Com dados" if n > 0 else "⬜ Vazio",
+                })
+            df_status = pd.DataFrame(rows)
+            st.dataframe(df_status, width='stretch', hide_index=True)
+            if _collecting():
+                st.info("⏳ Coleta em andamento — atualizando a cada 2 s.")
 
-        loterias_atualizar = st.multiselect(
-            "Loterias",
-            options=list(LOTERIAS.keys()),
-            default=list(LOTERIAS.keys()),
-            format_func=lambda k: f"{LOTERIAS[k]} ({contar_concursos(k)} concursos)",
-            key="ger_sel_atualizar",
-        )
-
-        col1, col2 = st.columns(2)
-        with col1:
-            if st.button(
-                "Atualizar todas",
-                type="primary",
-                disabled=_collecting(),
-                width='stretch',
-                key="ger_btn_todas",
-            ):
-                _run_cmd([_PYTHON, _MAIN, "coletar-todas"])
-                st.rerun()
-        with col2:
-            if st.button(
-                f"Atualizar selecionadas ({len(loterias_atualizar)})",
-                disabled=_collecting() or not loterias_atualizar,
-                width='stretch',
-                key="ger_btn_sel",
-            ):
-                _run_cmd([_PYTHON, _MAIN, "coletar-todas", "--loterias"] + loterias_atualizar)
-                st.rerun()
+        _status_ger()
 
         st.divider()
-        st.caption("**Cron para atualização diária automática** (`crontab -e`):")
-        st.code(
-            "30 21 * * * "
-            f"{Path(_MAIN).parent}/scripts/atualizar.sh "
-            f">> {Path(_MAIN).parent}/logs/cron.log 2>&1\n\n"
-            "# O script usa --apenas-existentes: só atualiza loterias que já\n"
-            "# têm dados na base. Para incluir uma nova loteria no cron, colete\n"
-            "# manualmente uma vez: python main.py coletar <loteria>"
-        )
 
-    # ── Sub-aba: Refazer Download ─────────────────────────────────────────────
+        sub_atualizar, sub_refazer, sub_limpar = st.tabs([
+            "🔄 Atualizar (incremental)",
+            "⬇️ Refazer Download",
+            "🗑️ Limpar Dados",
+        ])
 
-    with sub_refazer:
-        st.warning(
-            "⚠️ Apaga todos os dados existentes das loterias selecionadas "
-            "e faz o download completo do zero. Pode levar vários minutos por loteria."
-        )
+        # ── Sub-aba: Atualizar ────────────────────────────────────────────────────
 
-        loterias_refazer = st.multiselect(
-            "Loterias para refazer",
-            options=list(LOTERIAS.keys()),
-            format_func=lambda k: f"{LOTERIAS[k]} ({contar_concursos(k)} concursos)",
-            key="ger_sel_refazer",
-        )
+        with sub_atualizar:
+            st.markdown(
+                "Coleta apenas os concursos **novos** desde o último salvo na base."
+            )
 
-        if loterias_refazer:
-            total_ap = sum(contar_concursos(k) for k in loterias_refazer)
-            nomes_ap = ", ".join(LOTERIAS[k] for k in loterias_refazer)
-            st.caption(f"Serão apagados **{total_ap} concursos** de: {nomes_ap}")
-
-        if st.button(
-            f"Apagar e refazer download ({len(loterias_refazer)} loteria{'s' if len(loterias_refazer) != 1 else ''})",
-            type="primary",
-            disabled=_collecting() or not loterias_refazer,
-            key="ger_btn_refazer",
-        ):
-            _run_cmd([_PYTHON, _MAIN, "coletar-todas", "--completo", "--loterias"] + loterias_refazer)
-            st.rerun()
-
-    # ── Sub-aba: Limpar Dados ─────────────────────────────────────────────────
-
-    with sub_limpar:
-        st.markdown("Remove permanentemente todos os sorteios de uma loteria.")
-
-        col1, col2 = st.columns([3, 1])
-        with col1:
-            loteria_limpar = st.selectbox(
-                "Loteria",
+            loterias_atualizar = st.multiselect(
+                "Loterias",
                 options=list(LOTERIAS.keys()),
-                format_func=lambda k: f"{LOTERIAS[k]}  ({contar_concursos(k)} concursos)",
-                key="ger_sel_limpar",
+                default=list(LOTERIAS.keys()),
+                format_func=lambda k: f"{LOTERIAS[k]} ({contar_concursos(k)} concursos)",
+                key="ger_sel_atualizar",
             )
-        with col2:
-            st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+
+            col1, col2 = st.columns(2)
+            with col1:
+                if st.button(
+                    "Atualizar todas",
+                    type="primary",
+                    disabled=_collecting(),
+                    width='stretch',
+                    key="ger_btn_todas",
+                ):
+                    _run_cmd([_PYTHON, _MAIN, "coletar-todas"])
+                    st.rerun()
+            with col2:
+                if st.button(
+                    f"Atualizar selecionadas ({len(loterias_atualizar)})",
+                    disabled=_collecting() or not loterias_atualizar,
+                    width='stretch',
+                    key="ger_btn_sel",
+                ):
+                    _run_cmd([_PYTHON, _MAIN, "coletar-todas", "--loterias"] + loterias_atualizar)
+                    st.rerun()
+
+            st.divider()
+            st.caption("**Cron para atualização diária automática** (`crontab -e`):")
+            st.code(
+                "30 21 * * * "
+                "/opt/aposta_certa/scripts/atualizar.sh "
+                ">> /opt/aposta_certa/logs/cron.log 2>&1\n\n"
+                "# Substitua /opt/aposta_certa pelo diretório do projeto.\n"
+                "# O script usa --apenas-existentes: só atualiza loterias que já\n"
+                "# têm dados na base. Para incluir uma nova loteria no cron, colete\n"
+                "# manualmente uma vez: python main.py coletar <loteria>"
+            )
+
+        # ── Sub-aba: Refazer Download ─────────────────────────────────────────────
+
+        with sub_refazer:
+            st.warning(
+                "⚠️ Apaga todos os dados existentes das loterias selecionadas "
+                "e faz o download completo do zero. Pode levar vários minutos por loteria."
+            )
+
+            loterias_refazer = st.multiselect(
+                "Loterias para refazer",
+                options=list(LOTERIAS.keys()),
+                format_func=lambda k: f"{LOTERIAS[k]} ({contar_concursos(k)} concursos)",
+                key="ger_sel_refazer",
+            )
+
+            if loterias_refazer:
+                total_ap = sum(contar_concursos(k) for k in loterias_refazer)
+                nomes_ap = ", ".join(LOTERIAS[k] for k in loterias_refazer)
+                st.caption(f"Serão apagados **{total_ap} concursos** de: {nomes_ap}")
+
             if st.button(
-                "Limpar",
-                type="secondary",
-                width='stretch',
-                disabled=contar_concursos(loteria_limpar) == 0,
-                key="ger_btn_limpar",
+                f"Apagar e refazer download ({len(loterias_refazer)} loteria{'s' if len(loterias_refazer) != 1 else ''})",
+                type="primary",
+                disabled=_collecting() or not loterias_refazer,
+                key="ger_btn_refazer",
             ):
-                st.session_state["confirm_limpar"] = loteria_limpar
+                st.session_state["confirm_refazer"] = list(loterias_refazer)
 
-        if st.session_state.get("confirm_limpar") == loteria_limpar:
-            n_apagar = contar_concursos(loteria_limpar)
-            st.error(
-                f"⚠️ Confirma a exclusão de **{n_apagar} concursos** de "
-                f"**{LOTERIAS[loteria_limpar]}**? Esta ação não pode ser desfeita."
-            )
-            col_ok, col_cancel, _ = st.columns([1, 1, 2])
-            with col_ok:
-                if st.button("Confirmar exclusão", type="primary", width='stretch', key="ger_confirm_ok"):
-                    removed = limpar_loteria(loteria_limpar)
-                    _carregar_sorteios_cached.cache_clear()
-                    st.session_state["confirm_limpar"] = None
-                    st.success(f"{LOTERIAS[loteria_limpar]}: {removed} concursos removidos.")
-                    st.rerun()
-            with col_cancel:
-                if st.button("Cancelar", width='stretch', key="ger_confirm_cancel"):
-                    st.session_state["confirm_limpar"] = None
-                    st.rerun()
+            if loterias_refazer and st.session_state.get("confirm_refazer") == list(loterias_refazer):
+                total_ap = sum(contar_concursos(k) for k in loterias_refazer)
+                nomes_ap = ", ".join(LOTERIAS[k] for k in loterias_refazer)
+                st.error(
+                    f"⚠️ Confirma apagar **{total_ap} concursos** de **{nomes_ap}** "
+                    "e refazer o download completo do zero? Esta ação não pode ser desfeita."
+                )
+                col_ok, col_cancel, _ = st.columns([1, 1, 2])
+                with col_ok:
+                    if st.button(
+                        "Confirmar e refazer",
+                        type="primary",
+                        width='stretch',
+                        disabled=_collecting(),
+                        key="ger_refazer_confirm_ok",
+                    ):
+                        st.session_state["confirm_refazer"] = None
+                        _run_cmd([_PYTHON, _MAIN, "coletar-todas", "--completo", "--loterias"] + loterias_refazer)
+                        st.rerun()
+                with col_cancel:
+                    if st.button("Cancelar", width='stretch', key="ger_refazer_confirm_cancel"):
+                        st.session_state["confirm_refazer"] = None
+                        st.rerun()
 
-    # ── Console de saída ──────────────────────────────────────────────────────
+        # ── Sub-aba: Limpar Dados ─────────────────────────────────────────────────
 
-    st.divider()
-    st.subheader("Console de saída")
+        with sub_limpar:
+            st.markdown("Remove permanentemente todos os sorteios de uma loteria.")
 
-    @st.fragment(run_every=1)
-    def _console_ger():
-        lines: list[str] = _bg["lines"]
-        rc = _bg["returncode"]
+            col1, col2 = st.columns([3, 1])
+            with col1:
+                loteria_limpar = st.selectbox(
+                    "Loteria",
+                    options=list(LOTERIAS.keys()),
+                    format_func=lambda k: f"{LOTERIAS[k]}  ({contar_concursos(k)} concursos)",
+                    key="ger_sel_limpar",
+                )
+            with col2:
+                st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+                if st.button(
+                    "Limpar",
+                    type="secondary",
+                    width='stretch',
+                    disabled=contar_concursos(loteria_limpar) == 0,
+                    key="ger_btn_limpar",
+                ):
+                    st.session_state["confirm_limpar"] = loteria_limpar
 
-        if _collecting():
-            st.info(f"⏳ Em andamento... ({len(lines)} linhas capturadas)")
-        elif rc is None and not lines:
-            st.caption("Nenhuma operação executada ainda nesta sessão.")
-            return
-        elif rc == 0:
-            st.success("✅ Processo concluído com sucesso.")
-        elif rc is not None:
-            st.error(f"❌ Processo encerrou com código {rc}.")
+            if st.session_state.get("confirm_limpar") == loteria_limpar:
+                n_apagar = contar_concursos(loteria_limpar)
+                st.error(
+                    f"⚠️ Confirma a exclusão de **{n_apagar} concursos** de "
+                    f"**{LOTERIAS[loteria_limpar]}**? Esta ação não pode ser desfeita."
+                )
+                col_ok, col_cancel, _ = st.columns([1, 1, 2])
+                with col_ok:
+                    if st.button("Confirmar exclusão", type="primary", width='stretch', key="ger_confirm_ok"):
+                        removed = limpar_loteria(loteria_limpar)
+                        _carregar_sorteios_cached.cache_clear()
+                        st.session_state["confirm_limpar"] = None
+                        st.success(f"{LOTERIAS[loteria_limpar]}: {removed} concursos removidos.")
+                        st.rerun()
+                with col_cancel:
+                    if st.button("Cancelar", width='stretch', key="ger_confirm_cancel"):
+                        st.session_state["confirm_limpar"] = None
+                        st.rerun()
 
-        if lines:
-            display = lines[-100:] if len(lines) > 100 else lines
-            if len(lines) > 100:
-                st.caption(f"Últimas 100 de {len(lines)} linhas.")
-            st.code("\n".join(display), language=None)
-            if not _collecting():
-                if st.button("Limpar console", key="ger_btn_clear"):
-                    _bg["lines"] = []
-                    _bg["returncode"] = None
-                    st.rerun()
+        # ── Console de saída ──────────────────────────────────────────────────────
 
-    _console_ger()
+        st.divider()
+        st.subheader("Console de saída")
+
+        @st.fragment(run_every=1)
+        def _console_ger():
+            with _bg_lock:
+                collecting = bool(_bg["collecting"])
+                all_lines = list(_bg["lines"])
+                rc = _bg["returncode"]
+
+            lines = all_lines[-100:]
+            total_lines = len(all_lines)
+
+            if collecting:
+                st.info(f"⏳ Em andamento... ({total_lines} linhas capturadas)")
+            elif rc is None and not lines:
+                st.caption("Nenhuma operação executada ainda nesta sessão.")
+                return
+            elif rc == 0:
+                st.success("✅ Processo concluído com sucesso.")
+            elif rc is not None:
+                st.error(f"❌ Processo encerrou com código {rc}.")
+
+            if lines:
+                if total_lines > 100:
+                    st.caption(f"Últimas 100 de {total_lines} linhas.")
+                st.code("\n".join(lines), language=None)
+                if not collecting:
+                    if st.button("Limpar console", key="ger_btn_clear"):
+                        with _bg_lock:
+                            _bg["lines"].clear()
+                            _bg["returncode"] = None
+                        st.rerun()
+
+        _console_ger()

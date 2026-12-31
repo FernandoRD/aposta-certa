@@ -1,18 +1,29 @@
+from contextlib import contextmanager
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 from .models import Sorteio
 
 logger = logging.getLogger(__name__)
 DB_PATH = Path(__file__).parent.parent / "data" / "loterias.db"
 
 
-def _connect(db_path: Path = DB_PATH) -> sqlite3.Connection:
+@contextmanager
+def _connect(db_path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=30000;")
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db(db_path: Path = DB_PATH) -> None:

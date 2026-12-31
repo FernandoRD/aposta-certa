@@ -111,18 +111,34 @@ def info_proximo_concurso(
         if proprio:
             c.close()
 
-    if not data:
+    if not isinstance(data, dict) or not data:
         return None
 
     try:
-        dia, mes, ano = (data.get("dataProximoConcurso") or "").split("/")
-        data_proximo = date(int(ano), int(mes), int(dia))
-    except ValueError:
-        data_proximo = None
+        raw_data = data.get("dataProximoConcurso")
+        if isinstance(raw_data, str) and raw_data.strip():
+            try:
+                dia, mes, ano = raw_data.strip().split("/")
+                data_proximo = date(int(ano), int(mes), int(dia))
+            except (ValueError, TypeError):
+                data_proximo = None
+        else:
+            data_proximo = None
 
-    return {
-        "concurso": int(data.get("numeroConcursoProximo") or 0) or None,
-        "data": data_proximo,
-        "valor_estimado": float(data.get("valorEstimadoProximoConcurso") or 0) or None,
-        "valor_acumulado": float(data.get("valorAcumuladoProximoConcurso") or 0) or None,
-    }
+        raw_concurso = data.get("numeroConcursoProximo")
+        concurso = None if isinstance(raw_concurso, bool) else (int(raw_concurso or 0) or None)
+
+        raw_estimado = data.get("valorEstimadoProximoConcurso")
+        valor_estimado = None if isinstance(raw_estimado, bool) else (float(raw_estimado or 0) or None)
+
+        raw_acumulado = data.get("valorAcumuladoProximoConcurso")
+        valor_acumulado = None if isinstance(raw_acumulado, bool) else (float(raw_acumulado or 0) or None)
+
+        return {
+            "concurso": concurso,
+            "data": data_proximo,
+            "valor_estimado": valor_estimado,
+            "valor_acumulado": valor_acumulado,
+        }
+    except (AttributeError, TypeError, ValueError, KeyError):
+        return None

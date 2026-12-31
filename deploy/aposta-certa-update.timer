@@ -1,6 +1,6 @@
 [Unit]
 Description=Aposta Certa - agenda diaria de atualizacao das loterias
-Documentation=https://gitea.durso.tec.br/fernando/aposta_certa
+Documentation=file:///opt/aposta_certa/deploy/README.md
 
 [Timer]
 # Todo dia as 21h30 (apos os sorteios da Caixa).

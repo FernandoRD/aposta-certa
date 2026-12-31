@@ -1,12 +1,43 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import contextmanager
+import fcntl
+from pathlib import Path
 import sys
 import time
 from tqdm import tqdm
 
 from collector.api import buscar_ultimo_concurso, buscar_concurso, make_client
 from collector.models import LOTERIAS
-from collector.storage import init_db, salvar_sorteio, ultimo_concurso_salvo, contar_concursos, limpar_loteria
+from collector.storage import (
+    DB_PATH as DEFAULT_DB,
+    init_db,
+    salvar_sorteio,
+    ultimo_concurso_salvo,
+    contar_concursos,
+    limpar_loteria,
+)
+
+LOCK_PATH = Path(DEFAULT_DB).parent / ".collector.lock"
+
+
+@contextmanager
+def _collector_lock(lock_path: Path = LOCK_PATH):
+    """Adquire lock exclusivo não-bloqueante para evitar coletas concorrentes."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = open(lock_path, "a+")
+    try:
+        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock_fd.close()
+        raise
+    try:
+        yield lock_fd
+    finally:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
 
 
 def cmd_coletar(args):
@@ -31,61 +62,73 @@ def cmd_coletar(args):
         )
         sys.exit(1)
 
-    init_db()
+    try:
+        with _collector_lock():
+            init_db()
 
-    with make_client() as client:
-        print(f"Buscando último concurso de {LOTERIAS[loteria]}...")
-        ultimo = buscar_ultimo_concurso(loteria, client)
-        if ultimo is None:
-            print("Não foi possível acessar a API da Caixa.")
-            sys.exit(1)
-
-        print(f"Último concurso disponível: {ultimo.concurso} ({ultimo.data})")
-
-        inicio = inicio_solicitado
-        if args.incremental:
-            salvo = ultimo_concurso_salvo(loteria)
-            inicio = salvo + 1
-            if inicio > ultimo.concurso:
-                print(f"Base já atualizada. {contar_concursos(loteria)} concursos salvos.")
-                return
-
-        fim = args.fim if args.fim is not None else ultimo.concurso
-        if args.fim is not None and fim < inicio:
-            print(
-                f"Intervalo inválido: --fim ({fim}) deve ser >= início ({inicio}).",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-
-        total = fim - inicio + 1
-
-        if total <= 0:
-            print("Nada a coletar.")
-            return
-
-        print(f"Coletando concursos {inicio} a {fim} ({total} sorteios)...")
-        salvos = 0
-        erros = 0
-
-        with tqdm(total=total, unit="concurso") as pbar:
-            for numero in range(inicio, fim + 1):
-                time.sleep(0.3)
+            with make_client() as client:
+                print(f"Buscando último concurso de {LOTERIAS[loteria]}...")
                 try:
-                    sorteio = buscar_concurso(loteria, numero, client)
-                    if sorteio:
-                        salvar_sorteio(sorteio)
-                        salvos += 1
-                    else:
-                        erros += 1
-                except Exception as e:
-                    erros += 1
-                    tqdm.write(f"Erro no concurso {numero}: {e}")
-                finally:
-                    pbar.update(1)
+                    ultimo = buscar_ultimo_concurso(loteria, client)
+                except ValueError as e:
+                    print(f"Payload inválido da API da Caixa para {loteria}: {e}", file=sys.stderr)
+                    sys.exit(1)
+                if ultimo is None:
+                    print("Não foi possível acessar a API da Caixa.")
+                    sys.exit(1)
 
-    print(f"\nConcluído: {salvos} salvos, {erros} erros.")
-    print(f"Total na base: {contar_concursos(loteria)} concursos de {LOTERIAS[loteria]}.")
+                print(f"Último concurso disponível: {ultimo.concurso} ({ultimo.data})")
+
+                inicio = inicio_solicitado
+                if args.incremental:
+                    salvo = ultimo_concurso_salvo(loteria)
+                    inicio = salvo + 1
+                    if inicio > ultimo.concurso:
+                        print(f"Base já atualizada. {contar_concursos(loteria)} concursos salvos.")
+                        return
+
+                fim = args.fim if args.fim is not None else ultimo.concurso
+                if args.fim is not None and fim < inicio:
+                    print(
+                        f"Intervalo inválido: --fim ({fim}) deve ser >= início ({inicio}).",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+
+                total = fim - inicio + 1
+
+                if total <= 0:
+                    print("Nada a coletar.")
+                    return
+
+                print(f"Coletando concursos {inicio} a {fim} ({total} sorteios)...")
+                salvos = 0
+                erros = 0
+
+                with tqdm(total=total, unit="concurso") as pbar:
+                    for numero in range(inicio, fim + 1):
+                        time.sleep(0.3)
+                        try:
+                            sorteio = buscar_concurso(loteria, numero, client)
+                            if sorteio:
+                                salvar_sorteio(sorteio)
+                                salvos += 1
+                            else:
+                                erros += 1
+                        except ValueError as e:
+                            erros += 1
+                            tqdm.write(f"Payload inválido no concurso {numero}: {e}")
+                        except Exception as e:
+                            erros += 1
+                            tqdm.write(f"Erro no concurso {numero}: {e}")
+                        finally:
+                            pbar.update(1)
+
+            print(f"\nConcluído: {salvos} salvos, {erros} erros.")
+            print(f"Total na base: {contar_concursos(loteria)} concursos de {LOTERIAS[loteria]}.")
+    except BlockingIOError:
+        print("Outra coleta já está em execução; pulando execução concorrente.", file=sys.stderr)
+        sys.exit(0)
 
 
 def _coletar_loteria(loteria: str, client, completo: bool = False) -> bool:
@@ -130,6 +173,9 @@ def _coletar_loteria(loteria: str, client, completo: bool = False) -> bool:
                         salvos += 1
                     else:
                         erros += 1
+                except ValueError as e:
+                    erros += 1
+                    tqdm.write(f"  Payload inválido no concurso {numero}: {e}")
                 except Exception as e:
                     erros += 1
                     tqdm.write(f"  Erro no concurso {numero}: {e}")
@@ -147,43 +193,48 @@ def _coletar_loteria(loteria: str, client, completo: bool = False) -> bool:
 
 
 def cmd_coletar_todas(args):
-    init_db()
+    try:
+        with _collector_lock():
+            init_db()
 
-    filtro = set(args.loterias) if getattr(args, "loterias", None) else None
-    apenas_existentes = getattr(args, "apenas_existentes", False)
+            filtro = set(args.loterias) if getattr(args, "loterias", None) else None
+            apenas_existentes = getattr(args, "apenas_existentes", False)
 
-    loterias = [
-        k for k in LOTERIAS
-        if (filtro is None or k in filtro)
-        and (not apenas_existentes or contar_concursos(k) > 0)
-    ]
+            loterias = [
+                k for k in LOTERIAS
+                if (filtro is None or k in filtro)
+                and (not apenas_existentes or contar_concursos(k) > 0)
+            ]
 
-    if not loterias:
-        print("Nenhuma loteria selecionada (sem dados na base e --apenas-existentes ativo).")
-        return
+            if not loterias:
+                print("Nenhuma loteria selecionada (sem dados na base e --apenas-existentes ativo).")
+                return
 
-    completo = getattr(args, "completo", False)
+            completo = getattr(args, "completo", False)
 
-    if completo and loterias:
-        print("Limpando dados antes do download completo...")
-        for loteria in loterias:
-            removidos = limpar_loteria(loteria)
-            print(f"  {LOTERIAS[loteria]}: {removidos} concursos removidos.")
-        sys.stdout.flush()
+            if completo and loterias:
+                print("Limpando dados antes do download completo...")
+                for loteria in loterias:
+                    removidos = limpar_loteria(loteria)
+                    print(f"  {LOTERIAS[loteria]}: {removidos} concursos removidos.")
+                sys.stdout.flush()
 
-    sucessos = 0
-    with make_client() as client:
-        for loteria in loterias:
-            if _coletar_loteria(loteria, client, completo=completo):
-                sucessos += 1
+            sucessos = 0
+            with make_client() as client:
+                for loteria in loterias:
+                    if _coletar_loteria(loteria, client, completo=completo):
+                        sucessos += 1
 
-    print(f"\n{'='*55}")
-    print("  Coleta finalizada.")
-    print(f"{'='*55}")
-    sys.stdout.flush()
+            print(f"\n{'='*55}")
+            print("  Coleta finalizada.")
+            print(f"{'='*55}")
+            sys.stdout.flush()
 
-    if sucessos == 0:
-        sys.exit(1)
+            if sucessos == 0:
+                sys.exit(1)
+    except BlockingIOError:
+        print("Outra coleta já está em execução; pulando execução concorrente.", file=sys.stderr)
+        sys.exit(0)
 
 
 def cmd_status(args):
