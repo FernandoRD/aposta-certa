@@ -1,3 +1,4 @@
+from contextlib import closing
 import sqlite3
 from pathlib import Path
 from datetime import date
@@ -8,7 +9,7 @@ DB_PATH = Path(__file__).parent.parent / "data" / "loterias.db"
 
 @lru_cache(maxsize=16)
 def _carregar_sorteios_cached(loteria: str, db_path: str) -> tuple[dict, ...]:
-    with sqlite3.connect(db_path) as conn:
+    with closing(sqlite3.connect(db_path)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             "SELECT * FROM sorteios WHERE loteria = ? ORDER BY concurso",
