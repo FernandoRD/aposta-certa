@@ -1423,7 +1423,14 @@ with tab_avancado:
                                         "frio": "🧊 Frio", "atrasado": "⏳ Atrasado",
                                         "aleatorio": "🎲 Aleatório"}[x],
                 key="bt_est",
-                help="Estratégia a ser simulada. O aleatório serve como baseline — uma estratégia útil deve superar o aleatório consistentemente.",
+                help=(
+                    "Estratégia simulada em cada concurso usando apenas a janela de histórico anterior:\n\n"
+                    "- **⚖️ Balanceado:** combina números entre os 20 mais frequentes (~50%), os 20 mais atrasados (~25%) e os 20 menos frequentes (~25%).\n"
+                    "- **🔥 Quente:** sorteia apenas entre os 20 números mais frequentes na janela.\n"
+                    "- **🧊 Frio:** sorteia apenas entre os 20 números menos frequentes na janela.\n"
+                    "- **⏳ Atrasado:** sorteia apenas entre os 20 números há mais concursos sem sair.\n"
+                    "- **🎲 Aleatório:** escolha totalmente aleatória entre todas as dezenas (serve como baseline de comparação)."
+                ),
             )
         with col2:
             bt_concursos = st.slider(
